@@ -23,7 +23,7 @@ import { createServer, Server } from "http";
 import { WebSocket, WebSocketServer } from "ws";
 import * as output from "./output";
 import { StatusManagerProvider } from "./statusManager";
-import { getPythonPath, getTempFolder } from "./utils";
+import { getTempFolder } from "./utils";
 import { removeState, getConfig } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
 import { ChildProcess, execFile, spawn } from "child_process";
@@ -226,7 +226,7 @@ export class OCPCADController {
         return c;
     }
 
-    async start(column: number) {
+    async start(column: number, python: string) {
         if (!this.serverStarted) {
             this.serverStarted = await this.startCommandServer();
             if (this.serverStarted) {
@@ -237,7 +237,7 @@ export class OCPCADController {
                     this.attachViewer(panel);
                 }
                 output.debug("OCPCADController.start: Starting backend ...");
-                await this.startBackend();
+                await this.startBackend(python);
             }
         }
     }
@@ -571,11 +571,10 @@ export class OCPCADController {
     /**
      * Starts the python backend server
      */
-    public async startBackend() {
+    public async startBackend(python: string) {
         let cwd = getTempFolder();
         output.debug(`Backend.startBackend: Use folder ${cwd}`);
 
-        let python = await getPythonPath();
         output.debug(`Backend.startBackend: Use python interpeter ${python}`);
 
         const shellConfig = getAutomationShellConfig();

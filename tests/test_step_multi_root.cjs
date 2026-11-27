@@ -5,12 +5,19 @@ const test = require("node:test");
 const selections = [];
 const starts = [];
 const errors = [];
+let notifyStart;
 const environments = new Map([
     ["first", "C:\\Python first\\python.exe"],
     ["second", "C:\\Python second\\python.exe"]
 ]);
+let override = "";
 const vscode = {
-    workspace: { isTrusted: true },
+    extensions: { getExtension: () => undefined },
+    workspace: {
+        isTrusted: true,
+        getConfiguration: () => ({ get: (_name, fallback) => override || fallback }),
+        getWorkspaceFolder: resource => ({ uri: resource })
+    },
     window: { showErrorMessage: async message => { errors.push(message); } }
 };
 const pythonApi = {
@@ -26,13 +33,16 @@ const pythonApi = {
     }
 };
 class Controller {
-    async startStep(_panel, python, filename) { starts.push({ python, filename }); }
+    async startStep(_panel, python, filename) {
+        starts.push({ python, filename });
+        notifyStart?.();
+    }
     async dispose() {}
 }
 
 const originalLoad = Module._load;
 Module._load = function (request, parent, ...rest) {
-    if (/[\\/]out[\\/](stepEditor|utils)\.js$/.test(parent?.filename || "")) {
+    if (/[\\/]out[\\/](stepEditor|stepPython|utils)\.js$/.test(parent?.filename || "")) {
         if (request === "vscode") return vscode;
         if (request === "@vscode/python-extension") return { PythonExtension: { api: async () => pythonApi } };
         if (request === "./controller") return { OCPCADController: Controller };
@@ -68,6 +78,25 @@ test("a STEP document without a selected interpreter fails rather than using ano
     provider.resolveCustomEditor({ uri }, panel, token);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(starts.length, 0);
-    assert.match(panel.webview.html, /Select a valid Python interpreter/);
-    assert.match(errors.at(-1), /Select a valid Python interpreter/);
+    assert.match(panel.webview.html, /Select a valid project Python interpreter/);
+    assert.match(errors.at(-1), /Select a valid project Python interpreter/);
+});
+
+test("the STEP editor uses the override without changing project selections", { timeout: 5000 }, async () => {
+    starts.length = 0;
+    selections.length = 0;
+    override = process.execPath;
+    const provider = new StepEditorProvider({}, {}, {});
+    const token = { onCancellationRequested: () => ({ dispose() {} }) };
+    const uri = { scheme: "file", fsPath: "C:\\first\\part.step", root: "first" };
+    const started = new Promise(resolve => { notifyStart = resolve; });
+    try {
+        provider.resolveCustomEditor({ uri }, { webview: {}, onDidDispose() {} }, token);
+        await started;
+        assert.deepEqual(starts, [{ python: override, filename: uri.fsPath }]);
+        assert.deepEqual(selections, []);
+    } finally {
+        notifyStart = undefined;
+        override = "";
+    }
 });

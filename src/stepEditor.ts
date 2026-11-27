@@ -73,11 +73,11 @@ export class StepEditorProvider implements vscode.CustomReadonlyEditorProvider<S
                 panel.webview.html = `<!doctype html><html><body><h2>Cannot open STEP file</h2><pre>${escaped}</pre><p>Check the selected Python interpreter and install a compatible ocp_vscode and an OCCT provider. See the OCP CAD Viewer output for details.</p></body></html>`;
                 const action = await vscode.window.showErrorMessage(
                     `OCP CAD Viewer could not open ${document.uri.fsPath}: ${detail}`,
-                    "Select Python Interpreter",
+                    "Specify Python Interpreter",
                     "Show Output"
                 );
-                if (action === "Select Python Interpreter") {
-                    await vscode.commands.executeCommand("python.setInterpreter");
+                if (action === "Specify Python Interpreter") {
+                    await vscode.commands.executeCommand("ocpCadViewer.selectPython");
                 } else if (action === "Show Output") {
                     output.show();
                 }

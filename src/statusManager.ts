@@ -173,11 +173,6 @@ export class Status extends vscode.TreeItem {
 
 export function createStatusManager() {
     const statusManager = new StatusManagerProvider();
-    vscode.window.registerTreeDataProvider("ocpCadStatus", statusManager);
-    vscode.window.createTreeView("ocpCadStatus", {
-        treeDataProvider: statusManager
-    });
-
     output.info(
         "statusManager.createStatusManager: Successfully registered CadqueryViewer Status Manager"
     );

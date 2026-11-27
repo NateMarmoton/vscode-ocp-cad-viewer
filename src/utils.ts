@@ -96,15 +96,84 @@ export function jupyterExtensionInstalled() {
     return vscode.extensions.getExtension("ms-toolsai.jupyter") !== undefined;
 }
 
+export async function validatePythonPath(python: string): Promise<void> {
+    if (!path.isAbsolute(python)) {
+        throw new Error(`OCP Python interpreter path must be absolute: '${python}'`);
+    }
+    let stat: fs.Stats;
+    try {
+        stat = await fs.promises.stat(python);
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`Cannot access OCP Python interpreter '${python}': ${detail}`);
+    }
+    if (!stat.isFile()) {
+        throw new Error(`OCP Python interpreter is not a file: '${python}'`);
+    }
+}
+
+interface PythonEnvironmentSelectionApi {
+    getEnvironment(scope: vscode.Uri | undefined): Promise<{
+        displayName: string;
+        error?: string;
+        execInfo: { run: { executable: string; args?: string[] } };
+    } | undefined>;
+    onDidChangeEnvironment: vscode.Event<unknown>;
+}
+
+export async function getPythonEnvironmentsApi(): Promise<PythonEnvironmentSelectionApi | undefined> {
+    const extension = vscode.extensions.getExtension<PythonEnvironmentSelectionApi>("ms-python.vscode-python-envs");
+    if (!extension) {
+        return undefined;
+    }
+    const api = extension.isActive ? extension.exports : await extension.activate();
+    if (!api || typeof api.getEnvironment !== "function" || typeof api.onDidChangeEnvironment !== "function") {
+        throw new Error("The Python Environments extension does not provide the required selection API. Update it and reload VS Code.");
+    }
+    return api;
+}
+
 class PythonPath {
     public static async getPythonPath(
         document?: vscode.TextDocument,
         notify = false,
-        resource?: vscode.Uri,
-        requireSelection = false
+        resource?: vscode.Uri
     ): Promise<string> {
+        const override = vscode.workspace.getConfiguration("OcpCadViewer").get<string>("stepPythonPath", "");
+        if (override) {
+            await validatePythonPath(override);
+            return override;
+        }
+        const target = resource ?? document?.uri;
+        const folder = target && vscode.workspace.getWorkspaceFolder(target);
+        const folders = vscode.workspace.workspaceFolders;
+        if (!folder && folders && folders.length > 1) {
+            throw new Error("Open a file in a project folder to select its Python interpreter.");
+        }
+        const scope = folder?.uri ?? (folders?.length === 1 ? folders[0].uri : target);
+        const environments = await getPythonEnvironmentsApi();
+        if (environments) {
+            const environment = await environments.getEnvironment(scope);
+            if (!environment) {
+                throw new Error("No Python environment is selected for this project. Select one in the Python Environments extension.");
+            }
+            if (environment.error) {
+                throw new Error(`Selected Python environment is unavailable: ${environment.error}`);
+            }
+            const run = environment.execInfo.run;
+            if (run.args?.length) {
+                throw new Error("The selected Python environment requires interpreter arguments, which OCP CAD Viewer does not support.");
+            }
+            if (!run.executable) {
+                throw new Error("The selected Python environment does not provide an executable.");
+            }
+            if (notify) {
+                output.info(`utils.PythonPath: '${run.executable}', environment: ${environment.displayName}`);
+            }
+            return run.executable;
+        }
         const pythonApi: PythonExtension = await PythonExtension.api();
-        const environmentPath = pythonApi.environments.getActiveEnvironmentPath(resource ?? document?.uri);
+        const environmentPath = pythonApi.environments.getActiveEnvironmentPath(scope);
         const environment = await pythonApi.environments.resolveEnvironment(environmentPath);
         if (environment?.executable.uri != null) {
             if (notify) {
@@ -114,14 +183,7 @@ class PythonPath {
             }
             return environment.executable.uri.fsPath;
         } else {
-            if (requireSelection) {
-                throw new Error("Select a valid Python interpreter for this STEP file.");
-            }
-            output.debug(`utils.PythonPath: 'python', environment: DEFAULT`);
-            vscode.window.showErrorMessage(
-                "No Python environment seems to be selected, falling back to default - might not work!"
-            );
-            return "python";
+            throw new Error("Select a valid project Python interpreter or specify an OCP Python interpreter.");
         }
     }
 
@@ -176,13 +238,37 @@ export async function isUvVenv(python: string) {
     });
 }
 
+let lastPythonResource: vscode.Uri | undefined;
+
+export function getActivePythonResource(): vscode.Uri | undefined {
+    const input = vscode.window.tabGroups?.activeTabGroup.activeTab?.input;
+    if (input && (input instanceof vscode.TabInputCustom || input instanceof vscode.TabInputText)) {
+        if (input.uri.scheme === "file" && vscode.workspace.getWorkspaceFolder(input.uri)) {
+            lastPythonResource = input.uri;
+            return lastPythonResource;
+        }
+    }
+    const editorUri = getEditor()?.document.uri;
+    if (editorUri?.scheme === "file" && vscode.workspace.getWorkspaceFolder(editorUri)) {
+        lastPythonResource = editorUri;
+    }
+    if (lastPythonResource && !vscode.workspace.getWorkspaceFolder(lastPythonResource)) {
+        lastPythonResource = undefined;
+    }
+    return lastPythonResource ??
+        (vscode.workspace.workspaceFolders?.length === 1 ? vscode.workspace.workspaceFolders[0].uri : undefined);
+}
+
 export function getPythonPath(notify = false) {
-    let editor = getEditor();
-    return PythonPath.getPythonPath(editor?.document, notify);
+    return PythonPath.getPythonPath(undefined, notify, getActivePythonResource());
 }
 
 export function getPythonPathForResource(resource: vscode.Uri) {
-    return PythonPath.getPythonPath(undefined, true, resource, true);
+    return PythonPath.getPythonPath(undefined, true, resource);
+}
+
+export function getPythonPathForDisplay() {
+    return PythonPath.getPythonPath(undefined, false, getActivePythonResource());
 }
 
 export function getPythonEnv() {

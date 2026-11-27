@@ -4,6 +4,19 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
+			"label": "build: backend",
+			"type": "process",
+			"command": "node",
+			"args": ["${workspaceFolder}${pathSeparator}scripts${pathSeparator}build-backend.cjs"],
+			"problemMatcher": []
+		},
+		{
+			"label": "prepare extension",
+			"dependsOrder": "sequence",
+			"dependsOn": ["build: backend", "yarn: watch"],
+			"problemMatcher": []
+		},
+		{
 			"type": "shell",
 			"command": "yarn watch",
 			"problemMatcher": "$tsc-watch",

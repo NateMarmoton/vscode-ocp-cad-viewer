@@ -15,12 +15,12 @@ try {
         });
     }
     const result = spawnSync(python, [
-        "-m", "pip", "wheel", "--no-cache-dir", "--no-deps", "--no-build-isolation",
+        "-m", "pip", "wheel", "--no-cache-dir", "--no-deps",
         "--wheel-dir", path.join(temp, "wheel"), temp
     ], { stdio: "inherit", shell: false });
     if (result.error) throw result.error;
     if (result.status !== 0) {
-        throw new Error("Backend wheel build failed. OCP_BUILD_PYTHON must have pip, setuptools>=80, and wheel installed.");
+        throw new Error("Backend wheel build failed. OCP_BUILD_PYTHON must have pip and access to the build requirements in pyproject.toml.");
     }
     const filename = `ocp_vscode-${version}-py3-none-any.whl`;
     const built = path.join(temp, "wheel", filename);

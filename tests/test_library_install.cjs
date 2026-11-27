@@ -15,6 +15,8 @@ let warningChoice;
 let warningCount = 0;
 let terminalCount = 0;
 let uvVenv = false;
+let pythonError;
+let shownError;
 const configDefaults = require("../package.json").contributes.configuration.properties;
 const defaults = {
     installCommands: configDefaults["OcpCadViewer.advanced.installCommands"].default,
@@ -55,7 +57,7 @@ Module._load = function (request, parent, ...rest) {
                 window: {
                     showQuickPick: async () => "yes",
                     showWarningMessage: async () => { warningCount++; return warningChoice; },
-                    showErrorMessage() {},
+                    showErrorMessage(message) { shownError = message; },
                     showInformationMessage() {},
                     createTerminal(options) { terminalCount++; terminalOptions = options; return term; },
                     onDidCloseTerminal(callback) {
@@ -66,7 +68,13 @@ Module._load = function (request, parent, ...rest) {
             };
         }
         if (request === "./utils") {
-            return { getPythonPath: async () => python, isUvVenv: async () => uvVenv };
+            return {
+                getPythonPath: async () => {
+                    if (pythonError) throw pythonError;
+                    return python;
+                },
+                isUvVenv: async () => uvVenv
+            };
         }
         if (request === "./system/shell") {
             return { getAutomationShellConfig: () => automationShell };
@@ -79,6 +87,18 @@ Module._load = function (request, parent, ...rest) {
 };
 const { installLib, LibraryManagerProvider } = require("../out/libraryManager");
 Module._load = originalLoad;
+
+test("an invalid selected interpreter prevents installation and reports the error", async () => {
+    pythonError = new Error("interpreter unavailable");
+    const before = terminalCount;
+    try {
+        await installLib({}, "build123d");
+        assert.match(shownError, /interpreter unavailable/);
+        assert.equal(terminalCount, before);
+    } finally {
+        pythonError = undefined;
+    }
+});
 
 test("Windows installs use cmd syntax and react only to their own terminal", {
     skip: process.platform !== "win32"
@@ -330,6 +350,16 @@ test("bundled Quickstart recipes preserve CAD dependencies and use uv for both i
         if (savedTemp === undefined) delete process.env.TEMP;
         else process.env.TEMP = savedTemp;
     }
+});
+
+test("viewer dependency installation uses the bundled backend and includes the OCCT provider", async () => {
+    const manager = new LibraryManagerProvider({}, { fsPath: extensionRoot });
+    await installLib(manager, "", defaults.quickstartCommands.viewer, "", () => null, "viewer");
+    assert.ok(sent.includes(`"${wheel}"`));
+    assert.match(sent, /cadquery-ocp/);
+    assert.doesNotMatch(sent, /ocp_vscode~=/);
+    assert.ok(sent.includes("--force-reinstall --no-deps"));
+    assert.ok(sent.includes(`"${python}" -m pip install`));
 });
 
 test("custom PowerShell recipes can invoke the conda-unset batch wrapper", {

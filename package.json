@@ -34,6 +34,18 @@
     ],
     "commands": [
       {
+        "command": "ocpCadViewer.installDependencies",
+        "title": "OCP CAD Viewer: Install OCP Dependencies"
+      },
+      {
+        "command": "ocpCadViewer.selectPython",
+        "title": "OCP CAD Viewer: Specify Python Interpreter"
+      },
+      {
+        "command": "ocpCadViewer.resetPython",
+        "title": "OCP CAD Viewer: Use Default Project Interpreter"
+      },
+      {
         "command": "ocpCadViewer.toggleWatch",
         "title": "OCP CAD Viewer: Toggle visually watching the CAD model"
       },
@@ -150,7 +162,8 @@
       "ocpCadHome": [
         {
           "id": "ocpCadStatus",
-          "name": "Viewer Manager"
+          "name": "Viewer Manager",
+          "type": "webview"
         },
         {
           "id": "ocpCadSetup",
@@ -158,36 +171,6 @@
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "ocpCadStatus",
-        "contents": "PYTHON\n[Select Python Interpreter](command:python.setInterpreter)"
-      },
-      {
-        "view": "ocpCadStatus",
-        "contents": "- - - - - - - - - - -\nQUICKSTARTS"
-      },
-      {
-        "view": "ocpCadStatus",
-        "contents": "Install all libraries for build123d:\n[Quickstart build123d](command:ocpCadViewer.quickstart?%5B%22build123d%22%5D)"
-      },
-      {
-        "view": "ocpCadStatus",
-        "contents": "Install all libraries for CadQuery:\n[Quickstart CadQuery](command:ocpCadViewer.quickstart?%5B%22cadquery%22%5D)"
-      },
-      {
-        "view": "ocpCadStatus",
-        "contents": "- - - - - - - - - - -\nFURTHER LIBRARIES"
-      },
-      {
-        "view": "ocpCadStatus",
-        "contents": "Further libraries can be installed or re-installed in the Library Manager below.\n\nAvailable libraries and their install (and import) commands can be found in the 'OCP CAD Viewer' preferences of VS Code."
-      },
-      {
-        "view": "ocpCadStatus",
-        "contents": "[Open OCP CAD Viewer Preferences](command:workbench.action.openSettings?%5B%22OCP%20CAD%20Viewer%22%5D)"
-      }
-    ],
     "menus": {
       "view/title": [
         {
@@ -213,38 +196,8 @@
           "group": "inline@0"
         },
         {
-          "command": "ocpCadViewer.installJupyterExtension",
-          "when": "view == ocpCadStatus && viewItem == jupyterExtMissing",
-          "group": "inline@0"
-        },
-        {
           "command": "ocpCadViewer.downloadExamples",
           "when": "view == ocpCadSetup && viewItem == examples",
-          "group": "inline@0"
-        },
-        {
-          "command": "ocpCadViewer.pasteSnippet",
-          "when": "view == ocpCadStatus && viewItem == library",
-          "group": "inline@1"
-        },
-        {
-          "command": "ocpCadViewer.pasteSnippet",
-          "when": "view == ocpCadStatus && viewItem == status",
-          "group": "inline@1"
-        },
-        {
-          "command": "ocpCadViewer.pasteSnippet",
-          "when": "view == ocpCadStatus && viewItem == open",
-          "group": "inline@1"
-        },
-        {
-          "command": "ocpCadViewer.openViewer",
-          "when": "view == ocpCadStatus && viewItem == status",
-          "group": "inline@0"
-        },
-        {
-          "command": "ocpCadViewer.openConsole",
-          "when": "view == ocpCadStatus && viewItem == console",
           "group": "inline@0"
         }
       ]
@@ -260,6 +213,12 @@
     "configuration": {
       "title": "OCP CAD Viewer",
       "properties": {
+        "OcpCadViewer.stepPythonPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the Python executable used by OCP CAD Viewer on this machine. Leave empty to use the project interpreter. This setting retains its original name for compatibility."
+        },
         "OcpCadViewer.view.tree_width": {
           "type": "integer",
           "default": 240,
@@ -593,6 +552,9 @@
           "type": "object",
           "description": "Shell commands to install the quickstart recipes. The values for placeholders {python}, {conda_env}, {ocp_vscode_version} will be replaced accordingly during execution",
           "default": {
+            "viewer": [
+              "{pip-install} ocp_vscode~={ocp_vscode_version} cadquery-ocp"
+            ],
             "cadquery": [
               "{unset_conda} {pip-install}  ocp_vscode~={ocp_vscode_version} cadquery"
             ],
@@ -809,7 +771,7 @@
     "watch": "tsc -watch -p ./",
     "pretest": "yarn run compile",
     "lint": "eslint src --ext ts",
-    "test": "node --test tests/test_library_install.cjs tests/test_step_controller.cjs tests/test_step_editor.cjs tests/test_step_multi_root.cjs tests/test_step_viewer.cjs tests/test_viewer_coexistence.cjs",
+    "test": "node --test tests/test_library_install.cjs tests/test_manager_view.cjs tests/test_step_controller.cjs tests/test_step_editor.cjs tests/test_step_multi_root.cjs tests/test_step_python.cjs tests/test_step_viewer.cjs tests/test_viewer_coexistence.cjs",
     "pretest:live": "yarn run compile",
     "test:live": "node tests/live/run.cjs"
   },

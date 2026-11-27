@@ -116,7 +116,15 @@ export async function installLib(
     callback: CallableFunction = () => null,
     quickstart?: string
 ) {
-    const python = await getPythonPath();
+    let python: string;
+    try {
+        python = await getPythonPath();
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        output.error(`Cannot install libraries: ${detail}`);
+        void vscode.window.showErrorMessage(`Cannot install libraries: ${detail}`);
+        return;
+    }
     const rawCommands = cmds.length === 0 ? libraryManager.installCommands[library] : cmds;
     if (!Array.isArray(rawCommands)) {
         vscode.window.showErrorMessage(
@@ -296,6 +304,14 @@ export class LibraryManagerProvider implements vscode.TreeDataProvider<Library> 
             pythonPath = await getPythonPath();
         }
         await this.findInstalledLibraries(pythonPath);
+        this._onDidChangeTreeData.fire();
+    }
+
+    clearInstalled() {
+        this.installed = {};
+        this.statusManager.setLibraries([]);
+        this.statusManager.installed = false;
+        void this.statusManager.refresh();
         this._onDidChangeTreeData.fire();
     }
 

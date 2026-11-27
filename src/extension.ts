@@ -38,7 +38,7 @@ import {
     isPortInUse,
     isPythonFile,
     getPythonPath,
-    getPythonEnv,
+    getPythonEnvironmentsApi,
     closeOcpCadViewerTab,
     editorColumns,
     getEditorColumn,
@@ -53,6 +53,7 @@ import { createDemoFile } from "./demo";
 import { updateState, getConnctionFile, getConfigFile, removeOldLockfile } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
 import { StepEditorProvider } from "./stepEditor";
+import { registerStepPython } from "./stepPython";
 
 function check_upgrade(libraryManager: LibraryManagerProvider) {
     const ocp_vscode_lib = libraryManager.installed["ocp_vscode"];
@@ -249,6 +250,7 @@ export async function activate(context: vscode.ExtensionContext) {
     statusBarItem.command = "ocpCadViewer.toggleWatch";
     context.subscriptions.push(statusBarItem);
     const stepEditors = new StepEditorProvider(context, statusManager, statusBarItem);
+    const stepPython = registerStepPython(context, statusManager);
     context.subscriptions.push(
         vscode.window.registerCustomEditorProvider(
             StepEditorProvider.viewType,
@@ -261,15 +263,55 @@ export async function activate(context: vscode.ExtensionContext) {
     const extension = vscode.extensions.getExtension("ms-python.python")!;
     await extension.activate();
     const pythonApi: PythonExtension = await PythonExtension.api();
+    let environmentsApi;
+    try {
+        environmentsApi = await getPythonEnvironmentsApi();
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        output.error(`Cannot access Python Environments: ${detail}`);
+        void vscode.window.showErrorMessage(`Cannot access Python Environments: ${detail}`);
+    }
     await pythonApi.environments.refreshEnvironments();
 
     await statusManager.refresh("");
-    var python = await getPythonPath();
-    var pythonEnv = await getPythonEnv();
-    output.info(`extension.activate: Using python environment ${pythonEnv} and Python ${python}`);
-
-    await libraryManager.refresh(python);
-    lastPythonPath = python;
+    let refreshTask = Promise.resolve();
+    function refreshInterpreter(): Promise<void> {
+        stepPython.refresh();
+        refreshTask = refreshTask.then(async () => {
+            try {
+                const pythonPath = await getPythonPath();
+                if (pythonPath === lastPythonPath) {
+                    return;
+                }
+                lastPythonPath = pythonPath;
+                await libraryManager.refresh(pythonPath);
+                await controller?.dispose();
+                OCPCADViewer.currentPanel?.dispose();
+                statusBarItem.hide();
+            } catch (error) {
+                lastPythonPath = "";
+                libraryManager.clearInstalled();
+                await controller?.dispose();
+                OCPCADViewer.currentPanel?.dispose();
+                statusBarItem.hide();
+                const detail = error instanceof Error ? error.message : String(error);
+                output.error(`Cannot use OCP Python interpreter: ${detail}`);
+                void vscode.window.showErrorMessage(`Cannot use OCP Python interpreter: ${detail}`);
+            }
+        });
+        return refreshTask;
+    }
+    context.subscriptions.push(
+        pythonApi.environments.onDidChangeActiveEnvironmentPath(() => { void refreshInterpreter(); }),
+        vscode.window.tabGroups.onDidChangeTabs(() => { void refreshInterpreter(); }),
+        vscode.window.tabGroups.onDidChangeTabGroups(() => { void refreshInterpreter(); })
+    );
+    if (environmentsApi) {
+        context.subscriptions.push(
+            environmentsApi.onDidChangeEnvironment(() => { void refreshInterpreter(); })
+        );
+    }
+    await refreshInterpreter();
 
     if (vscode.window.visibleTextEditors.length > 0) {
         for (var editor of vscode.window.visibleTextEditors) {
@@ -358,16 +400,9 @@ export async function activate(context: vscode.ExtensionContext) {
     });
 
     vscode.workspace.onDidChangeConfiguration(async (event: any) => {
-        let affected = event.affectsConfiguration("python.defaultInterpreterPath");
-        if (affected) {
-            let pythonPath = await getPythonPath();
-            output.debug(`extension.onDidChangeConfiguration: Python = ${pythonPath}`);
-            if (lastPythonPath !== pythonPath) {
-                lastPythonPath = pythonPath;
-                await libraryManager.refresh(pythonPath);
-                controller.dispose();
-                OCPCADViewer.currentPanel?.dispose();
-            }
+        if (event.affectsConfiguration("python.defaultInterpreterPath") ||
+            event.affectsConfiguration("OcpCadViewer.stepPythonPath")) {
+            await refreshInterpreter();
         }
         // A changed viewer setting reaches an open viewer now, not only when
         // the viewer is reopened.
@@ -385,6 +420,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     vscode.window.onDidChangeActiveTextEditor(async (editor) => {
         output.debug(`extension.onDidChangeActiveTextEditor: ${editor?.document.fileName}`);
+        void refreshInterpreter();
         if (isPythonFile(editor)) {
             if (!controller || !controller.isStarted()) {
                 conditionallyOpenViewer(editor!.document);
@@ -432,6 +468,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 column: number = vscode.ViewColumn.One
             ) => {
                 await activationReady;
+                await refreshInterpreter();
                 output.debug(
                     `ocpCadViewer.ocpCadViewer: file=${document?.fileName}, column=${column}`
                 );
@@ -468,7 +505,16 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
-                var python = await getPythonPath(true);
+                let python: string;
+                try {
+                    python = await getPythonPath(true);
+                } catch (error) {
+                    const detail = error instanceof Error ? error.message : String(error);
+                    output.error(`Cannot use OCP Python interpreter: ${detail}`);
+                    void vscode.window.showErrorMessage(`Cannot use OCP Python interpreter: ${detail}`);
+                    cleanup();
+                    return;
+                }
                 if (!libraryManager.installed.ocp_vscode) {
                     let reply =
                         (await vscode.window.showQuickPick(["yes", "no"], {
@@ -478,12 +524,24 @@ export async function activate(context: vscode.ExtensionContext) {
                         cleanup();
                         return;
                     } else {
-                        await vscode.commands.executeCommand("python.setInterpreter");
-                        python = await getPythonPath();
-                        // Interpreter changed — refresh against the new one.
-                        // (Outside this branch we trust the activate-time refresh.)
-                        lastPythonPath = python;
-                        await libraryManager.refresh(python);
+                        await vscode.commands.executeCommand("ocpCadViewer.selectPython");
+                        try {
+                            python = await getPythonPath();
+                        } catch (error) {
+                            const detail = error instanceof Error ? error.message : String(error);
+                            output.error(`Cannot use OCP Python interpreter: ${detail}`);
+                            void vscode.window.showErrorMessage(`Cannot use OCP Python interpreter: ${detail}`);
+                            cleanup();
+                            return;
+                        }
+                        await refreshInterpreter();
+                        if (!libraryManager.installed.ocp_vscode) {
+                            void vscode.window.showErrorMessage(
+                                `OCP VS Code is not installed for "${python}". Install it in the selected interpreter.`
+                            );
+                            cleanup();
+                            return;
+                        }
                     }
                 }
 
@@ -529,7 +587,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 controller = new OCPCADController(context, port, statusManager, statusBarItem);
                 context.subscriptions.push({ dispose: () => controller?.dispose() });
 
-                await controller.start(newColumn < 9 ? newColumn + 1 : newColumn);
+                await controller.start(newColumn < 9 ? newColumn + 1 : newColumn, python);
 
                 if (controller.isStarted()) {
                     var folder: string = "";
@@ -672,6 +730,20 @@ export async function activate(context: vscode.ExtensionContext) {
     );
 
     context.subscriptions.push(
+        vscode.commands.registerCommand("ocpCadViewer.installDependencies", async () => {
+            const commands = vscode.workspace.getConfiguration("OcpCadViewer.advanced")
+                .get<Record<string, string[]>>("quickstartCommands")?.viewer;
+            if (!Array.isArray(commands) || commands.length === 0) {
+                const detail = "The viewer dependency installation recipe is missing. Reset OcpCadViewer.advanced.quickstartCommands or add its viewer recipe.";
+                output.error(detail);
+                void vscode.window.showErrorMessage(detail);
+                return;
+            }
+            await installLib(libraryManager, "", commands, "", () => null, "viewer");
+        })
+    );
+
+    context.subscriptions.push(
         vscode.commands.registerCommand("ocpCadViewer.installPythonModule", async () => {
             await installLib(libraryManager, "ocp_vscode");
         })
@@ -738,7 +810,16 @@ export async function activate(context: vscode.ExtensionContext) {
                                     "terminalDelay"
                                 ];
                             setTimeout(async () => {
-                                var python = await getPythonPath(true);
+                                let python: string;
+                                try {
+                                    python = await getPythonPath(true);
+                                } catch (error) {
+                                    const detail = error instanceof Error ? error.message : String(error);
+                                    output.error(`Cannot start Jupyter console: ${detail}`);
+                                    void vscode.window.showErrorMessage(`Cannot start Jupyter console: ${detail}`);
+                                    terminal.dispose();
+                                    return;
+                                }
                                 const shellCommandPrefix =
                                     vscode.workspace.getConfiguration("OcpCadViewer.advanced")[
                                         "shellCommandPrefix"
@@ -839,19 +920,7 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     });
 
-    extension.exports.settings.onDidChangeExecutionDetails(async (event: any) => {
-        let pythonPath = extension.exports.settings.getExecutionDetails().execCommand[0];
-        // Guard against spurious change-events that report the same interpreter
-        // we already refreshed for at activation time.
-        if (pythonPath === lastPythonPath) {
-            return;
-        }
-        lastPythonPath = pythonPath;
-        await libraryManager.refresh(pythonPath);
-        controller?.dispose();
-        OCPCADViewer.currentPanel?.dispose();
-        statusBarItem.hide();
-    });
+    extension.exports.settings.onDidChangeExecutionDetails(() => { void refreshInterpreter(); });
 
     resolveActivation!();
 }

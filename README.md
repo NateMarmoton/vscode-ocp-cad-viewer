@@ -32,7 +32,7 @@ show(cq.Workplane().box(1, 2, 3))
 
 **Notes**:
 
-- To use OCP CAD Viewer, start VS Code from the commandline in the Python environment you want to use or select the right Python interpreter in VS Code first. **OCP CAD Viewer depends on VS Code using the right Python interpreter** (i.e. mamba / conda / pyenv / poetry / ... environment).
+- Select the project interpreter in VS Code or specify an interpreter for OCP CAD Viewer as described below.
 - For VSCodium, the extension is not available in the VS code market place. You need to download the the vsix file from the [release folder](https://github.com/bernhard-42/vscode-ocp-cad-viewer/releases) and install it manually.
 
 ### Installation within VS Code
@@ -122,8 +122,30 @@ including Properties and Distance measurements, are available. To use a
 different editor, right-click the file and choose **Open With...** or use
 **Reopen Editor With...**.
 
-Select a Python interpreter for the file's workspace folder with the Python
-extension. Install the matching, updated `ocp-vscode` Python package and an
+The **Viewer Manager** shows the OCP interpreter and provides
+**Specify Python Interpreter** and **Use Default Project Interpreter**.
+The specified interpreter is saved for this machine and used by the STEP
+viewer, viewer backend, Jupyter console, and Library Manager installations.
+It does not change the interpreter VS Code uses to run your Python scripts.
+Install the necessary packages in both environments when they differ.
+
+**Install OCP Dependencies**, below the interpreter path, installs the bundled
+OCP backend, its Python dependencies, and `cadquery-ocp` for STEP viewing and
+measurements into the displayed interpreter after confirmation. Reopen STEP
+tabs when installation finishes. This does not install CadQuery or build123d;
+their Quickstart buttons remain available for Python CAD development.
+
+By default, the extension uses the interpreter selected for the project by
+Python Environments when available, or the Python extension otherwise. It follows
+selection changes without changing the project's selection itself. It uses the
+workspace folder's selection even when the active file is outside the project.
+In a multi-root workspace this can differ by folder; the displayed path follows
+the most recently active project file, and a STEP file uses its own folder's
+interpreter. Open a project file if no workspace folder can be determined. Reopen
+existing STEP tabs after changing the selection; they retain their original
+interpreter until closed.
+
+Install the matching, updated `ocp-vscode` Python package and an
 OCCT provider in that interpreter; an older `ocp-vscode` without STEP support
 cannot open these files. The editor checks for STEP support before starting
 the viewer; if the check fails, update the package in that interpreter and
@@ -133,7 +155,7 @@ currently supported.
 
 Built-in Quickstart and backend installation use the Python wheel bundled in
 the VSIX, rather than downloading `ocp_vscode` from PyPI. Dependencies still
-install into the selected interpreter. The backend is reinstalled even when
+install into the OCP interpreter shown in the control panel. The backend is reinstalled even when
 the published package has the same version, preserving this build's STEP support.
 Custom installation recipes remain unchanged and must select a compatible backend.
 
@@ -240,8 +262,8 @@ The full documentation lives at [bernhard-42.github.io/ocp_viewer_docs](https://
 
 ### Building a locally installable extension
 
-Select a build interpreter with pip, setuptools>=80, and wheel installed using
-`OCP_BUILD_PYTHON` (defaults to `python`), then run:
+Select a build interpreter with pip using `OCP_BUILD_PYTHON` (defaults to
+`python`), then run:
 
 ```powershell
 $env:OCP_BUILD_PYTHON = 'C:\path\to\build-venv\Scripts\python.exe'
@@ -249,8 +271,10 @@ npm exec -- vsce package --yarn --out .\ocp-cad-viewer-local.vsix
 ```
 
 Packaging builds a wheel from this checkout and includes it in the VSIX.
-For an extension development host, run `npm run build:backend` before testing
-built-in installation. Missing wheels stop installation with an explicit error.
+F5 builds this wheel before starting the extension development host; it can
+also be built manually with `npm run build:backend`. The build uses an isolated
+environment and installs the build requirements from `pyproject.toml`, so it
+needs access to those packages. Missing wheels stop installation with an explicit error.
 The generated wheel is ignored by Git.
 
 The VSIX retains the official extension ID, so installing it in the same profile

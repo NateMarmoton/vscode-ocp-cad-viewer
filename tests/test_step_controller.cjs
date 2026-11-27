@@ -106,6 +106,7 @@ Module._load = function (request, parent, ...rest) {
         if (request === "./viewer") {
             return {
                 OCPCADViewer: {
+                    async createOrShow() {},
                     attach(panel) {
                         return {
                             getView: () => panel.webview,
@@ -124,6 +125,15 @@ Module._load = function (request, parent, ...rest) {
 };
 const { OCPCADController } = require("../out/controller");
 Module._load = originalLoad;
+
+test("the Python viewer backend starts with the interpreter selected before opening the panel", async () => {
+    const controller = new OCPCADController({}, 0, {}, {});
+    controller.startCommandServer = async () => true;
+    let usedPython;
+    controller.startBackend = async python => { usedPython = python; };
+    await controller.start(1, "C:\\selected\\python.exe");
+    assert.equal(usedPython, "C:\\selected\\python.exe");
+});
 
 function panel() {
     let receive;
