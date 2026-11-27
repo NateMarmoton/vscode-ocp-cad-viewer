@@ -67,6 +67,11 @@ show(cq.Workplane().box(1, 2, 3))
     - start the OCP viewer
     - create a demo file in a temporary folder to quickly see a simple usage example
 
+    On Windows, built-in Quickstart and library installation recipes run in
+    `cmd.exe`. Customized recipes use the configured VS Code automation shell
+    (or default terminal profile); write their commands for that shell. The
+    `{unset_conda}` placeholder runs its command as a Windows batch script.
+
 **Notes:**
 
 - Do not use the _OCP CAD Viewer_ logo to verify your _OCP CAD Viewer_ settings! The logo overwrites all your settings in VS Code with its own settings to always look the same on each instance. Use a simple own model for checking your configuration
@@ -120,14 +125,28 @@ different editor, right-click the file and choose **Open With...** or use
 Select a Python interpreter for the file's workspace folder with the Python
 extension. Install the matching, updated `ocp-vscode` Python package and an
 OCCT provider in that interpreter; an older `ocp-vscode` without STEP support
-cannot open these files. If loading fails, check the selected interpreter and
-the OCP CAD Viewer output channel. Local files are supported; non-file URIs
-are not currently supported.
+cannot open these files. The editor checks for STEP support before starting
+the viewer; if the check fails, update the package in that interpreter and
+reopen the file. If loading fails, check the selected interpreter and the OCP
+CAD Viewer output channel. Local files are supported; non-file URIs are not
+currently supported.
+
+Built-in Quickstart and backend installation use the Python wheel bundled in
+the VSIX, rather than downloading `ocp_vscode` from PyPI. Dependencies still
+install into the selected interpreter. The backend is reinstalled even when
+the published package has the same version, preserving this build's STEP support.
+Custom installation recipes remain unchanged and must select a compatible backend.
 
 Each STEP editor has its own viewer and measurement backend. STEP sessions are
 not listed for automatic Python `show()` discovery and do not replace the
-normal Python viewer. The file is read directly; adjacent Python scripts are
-not run. Close and reopen the editor after changing its interpreter.
+normal Python viewer. The model can be viewed while measurement geometry loads;
+Properties and Distance become available when it is ready. If the measurement
+backend fails or disconnects, reopen the file after resolving the reported error. The
+file is read directly; adjacent Python scripts are not run. Close and reopen
+the editor after changing its interpreter.
+
+Open STEP editors receive live viewer setting changes. Settings that require
+re-tessellation apply when the file is reopened.
 
 ### Running code with VS Code's "Run" menu
 
@@ -157,11 +176,10 @@ After each step, the debugger checks all variables in `locals()` for being CAD o
 
 The "Library Manager" in the _OCP CAD Viewer_ sidebar lets you install or upgrade _build123d_, _cadquery_, _ipykernel_, _ocp_viewer_core_ and _ocp_tessellate_ from VS Code. See [Viewer and Library Manager](https://bernhard-42.github.io/ocp_viewer_docs/viewers/ocp_vscode/managers/) for the default install commands, placeholder substitution, and `uv add` override.
 
-On Windows, library installations and Quickstart use `cmd.exe` because the
-installation recipes use batch syntax. Other terminals retain their configured
-shell. When testing an unreleased backend installed editable from this repository,
-avoid Quickstart's published `ocp-vscode` recipe; install any missing CAD library
-separately to preserve the development backend.
+When testing an unreleased backend installed editable from this repository,
+Quickstart and the `ocp_vscode` library installation warn before running a
+recipe that may replace it. To preserve the development backend, install any
+missing CAD library separately.
 
 ### Extra topics
 
@@ -220,11 +238,66 @@ The full documentation lives at [bernhard-42.github.io/ocp_viewer_docs](https://
 
 ## Development
 
+### Building a locally installable extension
+
+Select a build interpreter with pip, setuptools>=80, and wheel installed using
+`OCP_BUILD_PYTHON` (defaults to `python`), then run:
+
+```powershell
+$env:OCP_BUILD_PYTHON = 'C:\path\to\build-venv\Scripts\python.exe'
+npm exec -- vsce package --yarn --out .\ocp-cad-viewer-local.vsix
+```
+
+Packaging builds a wheel from this checkout and includes it in the VSIX.
+For an extension development host, run `npm run build:backend` before testing
+built-in installation. Missing wheels stop installation with an explicit error.
+The generated wheel is ignored by Git.
+
+The VSIX retains the official extension ID, so installing it in the same profile
+replaces the official extension. Use a separate profile and extensions directory
+for isolated testing. Python and CAD dependencies are still required.
+
 Testing:
 
 ```bash
+npm test              # TypeScript compilation and headless extension tests
 make tests
 ```
+
+The Python tests require pytest, build123d, and the project's Python dependencies.
+The existing viewer configuration tests also require a running regular viewer
+on port 3939, or on the port specified by `OCP_PORT`.
+`npm run lint` remains a separate command; the repository currently has no ESLint
+9 configuration.
+
+For the optional live VS Code test, set these environment variables to absolute
+paths and run `npm run test:live`:
+
+- `OCP_TEST_VSCODE`: the VS Code executable.
+- `OCP_TEST_PYTHON`: a Python interpreter with this checkout's `ocp_vscode`
+  installed editable or from its bundled wheel, its dependencies, and build123d installed.
+- `OCP_TEST_PYTHON_EXTENSION`: the installed Microsoft Python extension directory.
+- `OCP_TEST_PYTHON_ENVS_EXTENSION`: the Python Environments extension directory,
+  when required by the installed Python extension.
+- `OCP_TEST_PYTHON_2` (optional): a second compatible interpreter to exercise
+  different selections in the two workspace folders.
+
+For example, in PowerShell:
+
+```powershell
+$env:OCP_TEST_VSCODE = 'C:\path\to\Code.exe'
+$env:OCP_TEST_PYTHON = 'C:\path\to\python.exe'
+$env:OCP_TEST_PYTHON_EXTENSION = 'C:\path\to\ms-python.python-extension'
+$env:OCP_TEST_PYTHON_ENVS_EXTENSION = 'C:\path\to\ms-python.vscode-python-envs-extension'
+npm run test:live
+```
+
+The live test uses a temporary VS Code profile, copies the supplied extensions,
+and generates a two-part STEP assembly. It checks rendering, measurement responses,
+discovery isolation, tab cleanup, and a Python `show()` after closing the STEP tabs.
+It also runs `show()` while both STEP tabs are open. It does not simulate mouse
+clicks in the viewer. Use dedicated test interpreters: Python subprocesses may
+write bytecode caches in their environments.
 
 ## Changes
 

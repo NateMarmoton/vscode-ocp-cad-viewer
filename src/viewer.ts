@@ -93,6 +93,7 @@ export class OCPCADViewer {
     }
 
     public static attach(panel: vscode.WebviewPanel, controller: OCPCADController) {
+        // Reuse viewer message handling without replacing the singleton Python viewer.
         return new OCPCADViewer(panel, controller, false);
     }
 

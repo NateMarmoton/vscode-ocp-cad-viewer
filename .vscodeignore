@@ -61,6 +61,7 @@ node_modules/three-cad-viewer/dist/three-cad-viewer.js
 node_modules/three-cad-viewer/dist/three-cad-viewer.min.js
 ocp-vscode-icons.afdesign
 Makefile
+scripts/
 
 media/svg-logo.py
 media/ocp-icon.pxm

@@ -19,12 +19,16 @@ import * as os from "os";
 import * as process from "process";
 import * as path from "path";
 import * as vscode from "vscode";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { version as ocp_vscode_version } from "./version";
 import * as output from "./output";
 import { getPythonPath, getEditor, isUvVenv } from "./utils";
 import { execute, getAutomationShellConfig } from "./system/shell";
 import { StatusManagerProvider } from "./statusManager";
 import { TerminalExecute } from "./system/terminal";
+
+const execFileAsync = promisify(execFile);
 
 // pip and uv report distribution names with dashes; the install list is keyed
 // by import name. Every dash, not the first: `ocp-viewer-core` has two.
@@ -51,6 +55,25 @@ function parsePackageData(jsonString: string): Map<string, Omit<Package, "name">
             return [name, rest];
         })
     );
+}
+
+function isDefaultRecipe(setting: string, key: string, commands: string[]): boolean {
+    const config = vscode.workspace.getConfiguration("OcpCadViewer.advanced");
+    const defaults = config.inspect<Record<string, string[]>>(setting)?.defaultValue;
+    const recipe = defaults?.[key];
+    return Array.isArray(recipe) && recipe.length === commands.length &&
+        recipe.every((command, index) => command === commands[index]);
+}
+
+function isPowerShell(shellPath?: string): boolean {
+    const name = path.win32.basename(shellPath || "").toLowerCase();
+    return name === "powershell.exe" || name === "powershell" ||
+        name === "pwsh.exe" || name === "pwsh";
+}
+
+function isPosixShell(shellPath?: string): boolean {
+    const name = path.win32.basename(shellPath || "").toLowerCase();
+    return ["bash", "bash.exe", "sh", "sh.exe"].includes(name);
 }
 
 export async function pipList(python: string): Promise<Map<string, Omit<Package, "name">>> {
@@ -90,13 +113,46 @@ export async function installLib(
     library: string = "",
     cmds: string[] = [],
     requiredPythonVersion: string = "",
-    callback: CallableFunction = () => null
+    callback: CallableFunction = () => null,
+    quickstart?: string
 ) {
-    let commands: string[] = await libraryManager.getInstallLibCmds(library, cmds);
+    const python = await getPythonPath();
+    const rawCommands = cmds.length === 0 ? libraryManager.installCommands[library] : cmds;
+    if (!Array.isArray(rawCommands)) {
+        vscode.window.showErrorMessage(
+            "Your installCommands are outdated.\nPlease update them in your settings.json ('OcpCadViewer.advanced.installCommands')"
+        );
+        return;
+    }
+    const builtIn = isDefaultRecipe(
+        quickstart === undefined ? "installCommands" : "quickstartCommands",
+        quickstart ?? library,
+        rawCommands
+    );
+    const installsBackend = library === "ocp_vscode" ||
+        rawCommands.some((command) => /\bocp[-_]vscode\b/i.test(command));
+    let bundledBackend: string | undefined;
+    if (builtIn && installsBackend) {
+        try {
+            bundledBackend = libraryManager.getBundledBackendPath();
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            output.error(detail);
+            void vscode.window.showErrorMessage(detail);
+            return;
+        }
+    }
+    const shellConfig = process.platform === "win32" && builtIn
+        ? { shellPath: process.env.COMSPEC || "cmd.exe", shellArgs: [] }
+        : getAutomationShellConfig();
+    const powerShell = process.platform === "win32" && isPowerShell(shellConfig.shellPath);
+    const posixWindowsShell = process.platform === "win32" && isPosixShell(shellConfig.shellPath);
+    let commands: string[] = await libraryManager.getInstallLibCmds(
+        library, cmds, python, powerShell, posixWindowsShell, bundledBackend
+    );
     if (commands.length === 0) {
         return;
     }
-    let python = await getPythonPath();
     let reply =
         (await vscode.window.showQuickPick(["yes", "no"], {
             placeHolder: `Is "${python}" the right interpreter for the installation?`
@@ -104,8 +160,6 @@ export async function installLib(
     if (reply === "" || reply === "no") {
         return;
     }
-
-    python = await getPythonPath();
 
     if (python === "python") {
         vscode.window.showErrorMessage("Select Python Interpreter first!");
@@ -125,10 +179,47 @@ export async function installLib(
         }
     }
 
-    // Windows install recipes and the conda-unset wrapper use batch syntax.
-    const shellConfig = process.platform === "win32"
-        ? { shellPath: process.env.COMSPEC || "cmd.exe", shellArgs: [] }
-        : getAutomationShellConfig();
+    if (installsBackend) {
+        let editable: boolean;
+        try {
+            const script = [
+                "import importlib.metadata as m, json",
+                "try:",
+                "    d = m.distribution('ocp_vscode')",
+                "except m.PackageNotFoundError:",
+                "    print('false')",
+                "else:",
+                "    print(json.dumps(json.loads(d.read_text('direct_url.json') or '{}').get('dir_info', {}).get('editable') is True))"
+            ].join("\n");
+            const { stdout } = await execFileAsync(python, ["-I", "-c", script], {
+                cwd: os.tmpdir(),
+                timeout: 30000
+            });
+            const value: unknown = JSON.parse(stdout);
+            if (typeof value !== "boolean") {
+                throw new Error("Unexpected editable-install check result");
+            }
+            editable = value;
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            output.error(`Cannot check editable ocp_vscode installation in '${python}': ${detail}`);
+            vscode.window.showErrorMessage(
+                `Cannot check whether ocp_vscode is installed editable in '${python}': ${detail}`
+            );
+            return;
+        }
+        if (editable) {
+            const choice = await vscode.window.showWarningMessage(
+                `ocp_vscode is installed editable in '${python}'. This installation may replace the development backend.`,
+                { modal: true },
+                "Continue"
+            );
+            if (choice !== "Continue") {
+                return;
+            }
+        }
+    }
+
     let term = vscode.window.createTerminal({
         name: "Library Installations",
         ...shellConfig
@@ -151,7 +242,9 @@ export async function installLib(
         listener.dispose();
     });
     await new Promise((resolve) => setTimeout(resolve, delay));
-    const command = [...commands, "exit"].join(" && ");
+    const command = powerShell
+        ? commands.reduceRight((next, current) => `${current}; if ($?) { ${next} }`, "exit")
+        : [...commands, "exit"].join(" && ");
     const shellCommandPrefix =
         vscode.workspace.getConfiguration("OcpCadViewer.advanced")["shellCommandPrefix"];
     term.sendText(shellCommandPrefix + command, true);
@@ -165,7 +258,7 @@ export class LibraryManagerProvider implements vscode.TreeDataProvider<Library> 
     installed: Record<string, string[]> = {};
     terminal: TerminalExecute | undefined;
 
-    constructor(statusManger: StatusManagerProvider) {
+    constructor(statusManger: StatusManagerProvider, private readonly extensionUri?: vscode.Uri) {
         this.statusManager = statusManger;
         this.readConfig();
     }
@@ -210,7 +303,24 @@ export class LibraryManagerProvider implements vscode.TreeDataProvider<Library> 
         return Object.keys(this.installCommands).sort();
     }
 
-    async getInstallLibCmds(lib: string, cmds: string[] = []) {
+    getBundledBackendPath(): string {
+        const filename = this.extensionUri && path.join(
+            this.extensionUri.fsPath, "resources", "backend",
+            `ocp_vscode-${ocp_vscode_version}-py3-none-any.whl`
+        );
+        if (!filename || !fs.existsSync(filename)) {
+            throw new Error(
+                "The bundled Python backend is missing. Rebuild with 'npm run build:backend' " +
+                "or reinstall the VSIX before running built-in backend installation."
+            );
+        }
+        return filename;
+    }
+
+    async getInstallLibCmds(
+        lib: string, cmds: string[] = [], selectedPython?: string,
+        powerShell = false, posixWindowsShell = false, bundledBackend?: string
+    ) {
         let commands: string[] = [];
         if (cmds.length === 0) {
             commands = this.installCommands[lib];
@@ -223,16 +333,29 @@ export class LibraryManagerProvider implements vscode.TreeDataProvider<Library> 
             );
             return [];
         }
-        let python = await getPythonPath();
+        if (bundledBackend) {
+            // Resolve dependencies normally, then replace even an installed backend of the same version.
+            commands = commands.map(command => command.replace(
+                "ocp_vscode~={ocp_vscode_version}", `"${bundledBackend}"`
+            ));
+            commands.push(`{pip-install} --force-reinstall --no-deps "${bundledBackend}"`);
+        }
+        let python = selectedPython ?? await getPythonPath();
         let substCmds: string[] = [];
         for (var i in commands) {
             var command = commands[i];
+            const needsPowerShellCall = powerShell &&
+                /^\s*\{(?:python|pip-install)\}/.test(command) &&
+                !command.includes("{unset_conda}");
             command = command.replace("{ocp_vscode_version}", ocp_vscode_version);
             command = command.replace("{python}", '"' + python + '"');
             if (await isUvVenv(python)) {
                 command = command.replace("{pip-install}", 'uv pip install -p "' + python + '" ');
             } else {
                 command = command.replace("{pip-install}", '"' + python + '" -m pip install');
+            }
+            if (needsPowerShellCall) {
+                command = `& ${command.trimStart()}`;
             }
             if (command.indexOf("{unset_conda}") >= 0) {
                 command = command.replace("{unset_conda}", "");
@@ -243,7 +366,10 @@ export class LibraryManagerProvider implements vscode.TreeDataProvider<Library> 
                     code = code + command;
                     const batchPath = path.join(tempPath, "__inst_with_pip__.cmd");
                     fs.writeFileSync(batchPath, code);
-                    command = `"${batchPath}"`;
+                    // Git Bash otherwise treats the batch file as shell code or rewrites cmd's /c.
+                    command = posixWindowsShell
+                        ? `MSYS_NO_PATHCONV=1 cmd.exe /d /c '${batchPath.replace(/'/g, "'\\''")}'`
+                        : `${powerShell ? "& " : ""}"${batchPath}"`;
                     output.info(`created batch file ${batchPath} with commands:`);
                     output.info("\n" + code);
                 } else {
@@ -417,8 +543,8 @@ export class Library extends vscode.TreeItem {
     }
 }
 
-export function createLibraryManager(statusManager: StatusManagerProvider) {
-    const libraryManager = new LibraryManagerProvider(statusManager);
+export function createLibraryManager(statusManager: StatusManagerProvider, extensionUri: vscode.Uri) {
+    const libraryManager = new LibraryManagerProvider(statusManager, extensionUri);
     vscode.window.registerTreeDataProvider("ocpCadSetup", libraryManager);
     vscode.window.createTreeView("ocpCadSetup", {
         treeDataProvider: libraryManager

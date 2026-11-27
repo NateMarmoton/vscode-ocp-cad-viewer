@@ -26,7 +26,7 @@ import { StatusManagerProvider } from "./statusManager";
 import { getPythonPath, getTempFolder } from "./utils";
 import { removeState, getConfig } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
-import { ChildProcess, spawn } from "child_process";
+import { ChildProcess, execFile, spawn } from "child_process";
 
 /**
  * The modifier keys for the platform VS Code runs on - where the keys are
@@ -63,9 +63,13 @@ export class OCPCADController {
     private readonly stateChanged = new vscode.EventEmitter<void>();
     private webviewReady = false;
     private modelLoaded = false;
+    private measurementReady = false;
+    private measurementError: string | undefined;
+    private stepLoaderStarted = false;
     private sessionError: string | undefined;
     private backendProcess: ChildProcess | undefined;
     private loaderProcess: ChildProcess | undefined;
+    private probeProcess: ChildProcess | undefined;
     private isolated = false;
     server: Server | undefined;
     wss: WebSocketServer | undefined;
@@ -260,7 +264,7 @@ export class OCPCADController {
             }
             if (this.pythonListener !== undefined && this.pythonListener.readyState === WebSocket.OPEN) {
                 this.pythonListener.send(JSON.stringify(message));
-            } else {
+            } else if (!this.isolated || !this.measurementError) {
                 this.notifyBackendMissing(msg);
             }
         });
@@ -269,15 +273,27 @@ export class OCPCADController {
     }
 
     private failSession(message: string) {
-        if (!this.disposed) {
-            const alreadyLoaded = this.modelLoaded && this.sessionError === undefined;
+        if (!this.disposed && this.sessionError === undefined) {
             this.sessionError = message;
             output.error(message);
             this.stateChanged.fire();
-            if (this.isolated && alreadyLoaded) {
-                void vscode.window.showErrorMessage(`OCP CAD Viewer: ${message}`);
-            }
         }
+    }
+
+    private failMeasurement(message: string) {
+        if (this.disposed || this.measurementError !== undefined) {
+            return;
+        }
+        if (!this.stepLoaderStarted) {
+            this.failSession(message);
+            return;
+        }
+        this.measurementError = message;
+        this.measurementReady = false;
+        output.error(message);
+        this.stateChanged.fire();
+        void this.view?.postMessage({ type: "stepUnavailable" });
+        void vscode.window.showErrorMessage(`OCP CAD Viewer: ${message}`);
     }
 
     private waitUntil(predicate: () => boolean, description: string, timeout: number): Promise<void> {
@@ -304,7 +320,43 @@ export class OCPCADController {
         });
     }
 
+    private checkStepBackend(python: string): Promise<void> {
+        return new Promise((resolve, reject) => {
+            this.probeProcess = execFile(
+                python,
+                ["-I", "-m", "ocp_vscode", "--help"],
+                { cwd: getTempFolder(), timeout: 30000, maxBuffer: 1024 * 1024 },
+                (error, stdout, stderr) => {
+                    this.probeProcess = undefined;
+                    if (this.disposed) {
+                        reject(new Error("Viewer was closed."));
+                    } else if (error) {
+                        const detail = stderr.trim() || error.message;
+                        reject(new Error(
+                            `Cannot check STEP support in Python '${python}': ${detail}. ` +
+                            "Install a compatible ocp_vscode and its dependencies in this interpreter."
+                        ));
+                    } else if (!["--show-step", "--step-backend"].every(
+                        (flag) => stdout.includes(flag)
+                    )) {
+                        reject(new Error(
+                            `The ocp_vscode package in Python '${python}' does not support STEP viewing. ` +
+                            "Install an ocp_vscode version that matches this extension and supports STEP viewing, then reopen the file."
+                        ));
+                    } else {
+                        resolve();
+                    }
+                }
+            );
+        });
+    }
+
     public async startStep(panel: vscode.WebviewPanel, python: string, filename: string) {
+        await this.checkStepBackend(python);
+        if (this.disposed) {
+            throw new Error("Viewer was closed.");
+        }
+        // Port 0 gives this tab a private port, separate from Python show() discovery.
         this.isolated = true;
         this.serverStarted = await this.startCommandServer();
         if (this.disposed) {
@@ -317,7 +369,9 @@ export class OCPCADController {
         const viewer = OCPCADViewer.attach(panel, this);
         this.attachViewer(viewer);
 
-        const backend = spawn(python, ["-I", "-u", "-m", "ocp_vscode", "--backend", "--port", String(this.port)], {
+        // Isolated Python and a temporary cwd avoid importing code beside the STEP file.
+        // Argument arrays also keep paths with spaces intact without a shell.
+        const backend = spawn(python, ["-I", "-u", "-m", "ocp_vscode", "--step-backend", "--port", String(this.port)], {
             cwd: getTempFolder(),
             shell: false
         });
@@ -330,13 +384,15 @@ export class OCPCADController {
         };
         backend.stdout?.on("data", record);
         backend.stderr?.on("data", record);
-        backend.on("error", (error) => this.failSession(`Cannot start Python backend '${python}': ${error.message}`));
+        backend.on("error", (error) => this.failMeasurement(`Cannot start Python backend '${python}': ${error.message}`));
         backend.on("exit", (code, signal) => {
             this.backendProcess = undefined;
-            this.failSession(`Python backend exited (${code ?? signal}). ${backendOutput.trim()}`);
+            this.failMeasurement(`Python backend exited (${code ?? signal}). ${backendOutput.trim()}`);
         });
+        // The loader needs both the renderer and measurement backend to be ready.
         await this.waitUntil(() => this.webviewReady && this.pythonListener !== undefined, "viewer and measurement backend", 60000);
 
+        this.stepLoaderStarted = true;
         const loader = spawn(python, ["-I", "-u", "-m", "ocp_vscode", "--show-step", filename, "--port", String(this.port)], {
             cwd: getTempFolder(),
             shell: false
@@ -361,7 +417,35 @@ export class OCPCADController {
                 this.failSession(`STEP loader exited (${code ?? signal}). ${loaderOutput.trim()}`);
             }
         });
-        await this.waitUntil(() => loaderSucceeded && this.modelLoaded, "STEP model to load", 300000);
+        await this.waitUntil(
+            () => loaderSucceeded && this.modelLoaded,
+            "STEP model to load",
+            300000
+        );
+        try {
+            await this.waitUntil(
+                () => this.measurementReady || this.measurementError !== undefined,
+                "STEP measurement geometry to load",
+                300000
+            );
+        } catch (error) {
+            if (this.disposed || this.sessionError) {
+                throw error;
+            }
+            this.failMeasurement(error instanceof Error ? error.message : String(error));
+        }
+        if (this.measurementError) {
+            return;
+        }
+        if (!await this.view?.postMessage({ type: "stepReady" })) {
+            throw new Error("Could not notify the STEP viewer that measurements are ready.");
+        }
+        if (this.sessionError || this.disposed) {
+            throw new Error(this.sessionError || "Viewer was closed.");
+        }
+        if (this.measurementError) {
+            void this.view?.postMessage({ type: "stepUnavailable" });
+        }
     }
 
     public startCommandServer(): Promise<boolean> {
@@ -426,6 +510,14 @@ export class OCPCADController {
                                     "OCPCADController.messages: B-message dropped — no backend listener"
                                 );
                             }
+                        } else if (messageType === "A" && this.isolated) {
+                            const result = JSON.parse(data);
+                            if (result.ok === true && !this.measurementError) {
+                                this.measurementReady = true;
+                                this.stateChanged.fire();
+                            } else if (result.ok !== true) {
+                                this.failMeasurement(`STEP measurement geometry failed to load: ${result.error || "Unknown error"}`);
+                            }
                         } else if (messageType === "R") {
                             this.view?.postMessage(data);
                             output.debug("OCPCADController.messages: Backend response received.");
@@ -442,7 +534,7 @@ export class OCPCADController {
                     if (this.pythonListener === socket) {
                         this.pythonListener = undefined;
                         if (this.isolated) {
-                            this.failSession("STEP measurement backend disconnected.");
+                            this.failMeasurement("STEP measurement backend disconnected.");
                         }
                         output.debug("Listener deregistered");
                     }
@@ -592,6 +684,7 @@ export class OCPCADController {
         }
         this.disposed = true;
         this.stateChanged.fire();
+        this.probeProcess?.kill();
         if (!this.serverStarted) {
             return;
         }
@@ -614,6 +707,7 @@ export class OCPCADController {
         this.pythonBackendTerminal?.dispose();
         this.pythonBackendTerminal = undefined;
 
+        // STEP tabs never register in the shared viewer state or own its status bar.
         if (!this.isolated) {
             await removeState(this.port);
             this.statusController.refresh("<none>");

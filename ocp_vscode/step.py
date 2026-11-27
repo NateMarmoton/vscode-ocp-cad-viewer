@@ -34,6 +34,7 @@ class StepComms(VSCodeComms):
             if message_type == MessageType.COMMAND:
                 return json.loads(socket.recv(timeout=30))
             if message_type == MessageType.BACKEND:
+                # The controller confirms forwarding to a connected backend, not deserialization.
                 reply = json.loads(socket.recv(timeout=30))
                 if not reply.get("ok"):
                     raise RuntimeError("The measurement backend is not connected")
@@ -52,6 +53,7 @@ def load_step(filename):
     if not reader.assemblies:
         raise ValueError(f"STEP file contains no shapes: {path}")
 
+    # Preserve the STEP assembly hierarchy, placements and colors for the shared viewer.
     def convert(item):
         loc = item["loc"]
         placement = None if loc is None else Placement.from_occt(loc)
@@ -77,5 +79,6 @@ def show_step(filename, port):
     model = load_step(filename)
     comms = StepComms()
     comms.set_port(port)
+    # The shared show pipeline sends both tessellation and measurement geometry.
     viewer = Viewer(Config(Session(comms), EXCLUDE_KEYS))
     viewer.show(model, port=port, progress=None)

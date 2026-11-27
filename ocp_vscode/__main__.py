@@ -25,8 +25,12 @@ viewer - that used to be started from here.
 #
 
 import argparse
+import json
+import traceback
 
 from ocp_viewer_core.backend import ViewerBackend
+from ocp_viewer_core.comms import MessageType
+from websockets.sync.client import connect
 
 from ocp_vscode.comms import comms, set_port
 
@@ -38,6 +42,35 @@ Standalone OCP viewer is now part of the package ocp_viewer
     Run it via     `python -m ocp_viewer`
     and use        `from ocp_viewer import show, ...`
 """
+
+
+def step_backend_callback(backend, port):
+    """Acknowledge STEP geometry only after the backend has loaded it."""
+
+    def missing_parts(group):
+        for part in group["parts"]:
+            if part.get("parts") is not None:
+                yield from missing_parts(part)
+            elif part["id"] not in backend.model:
+                yield part["id"]
+
+    def handle_event(message, event_type):
+        if event_type != MessageType.DATA:
+            return backend.handle_event(message, event_type)
+        try:
+            backend.load_model(message)
+            missing = next(missing_parts(message), None)
+            if missing is not None:
+                raise ValueError(f"Measurement geometry was not loaded for {missing}")
+            result = {"ok": True}
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            result = {"ok": False, "error": str(exc)}
+        with connect(f"ws://127.0.0.1:{port}", open_timeout=10) as socket:
+            socket.send("A:" + json.dumps(result))
+        return None
+
+    return handle_event
 
 
 def main():
@@ -57,6 +90,11 @@ def main():
         help="Run the measurement backend, which is what this module is for",
     )
     mode.add_argument("--show-step", metavar="FILE", help="Show a STEP file in a viewer")
+    mode.add_argument(
+        "--step-backend",
+        action="store_true",
+        help="Run a measurement backend with STEP load acknowledgements",
+    )
     parser.add_argument("--port", type=int, help="Port the viewer listens on")
     args = parser.parse_args()
 
@@ -71,12 +109,12 @@ def main():
         show_step(args.show_step, args.port)
         return
 
-    if not args.backend:
+    if not args.backend and not args.step_backend:
         print(MOVED)
         return
 
     if args.port is None:
-        parser.error("--backend needs --port")
+        parser.error("--backend and --step-backend need --port")
 
     # The backend takes nothing: it computes an answer and returns it. Driving
     # it and delivering that answer are this host's, and both are the listener's
@@ -86,7 +124,8 @@ def main():
 
     try:
         backend.start()
-        comms.listener(backend.handle_event)()
+        callback = step_backend_callback(backend, args.port) if args.step_backend else backend.handle_event
+        comms.listener(callback)()
     except ConnectionRefusedError:
         print(
             f"Cannot connect to OCP CAD Viewer on port {args.port}.\n"

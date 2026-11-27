@@ -1,6 +1,9 @@
+import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 
 import build123d as bd
 import orjson
@@ -8,6 +11,7 @@ import pytest
 from ocp_tessellate.kernels import encode_kernel_shapes
 from ocp_viewer_core.backend import ViewerBackend
 from ocp_viewer_core.codec import default
+from websockets.sync.server import serve
 
 from ocp_vscode import show
 from ocp_vscode.step import load_step
@@ -43,6 +47,7 @@ def test_assembly_is_drawn_and_measurable(assembly_file, monkeypatch):
     assert [part["name"] for part in parts] == ["box", "moved"]
     assert [part["color"] for part in parts] == ["#ff0000", "#0000ff"]
 
+    # Round-trip the shape mapping as it travels over the wire before measuring.
     backend = ViewerBackend()
     backend.load_model(orjson.loads(orjson.dumps(encode_kernel_shapes(mapping), default=default)))
     box_id, moved_id = (part["id"] for part in parts)
@@ -84,3 +89,77 @@ def test_cli_failure_has_nonzero_exit(tmp_path):
     )
     assert result.returncode != 0
     assert "STEP file not found" in result.stderr
+
+
+@pytest.mark.parametrize("step_mode", [True, False])
+def test_backend_measures_over_transport(assembly_file, tmp_path, monkeypatch, step_mode):
+    monkeypatch.setenv("OCP_VIEWER_PYTEST", "1")
+    data, mapping = show(load_step(assembly_file), progress=None)
+    parts = data[1]["parts"][0]["parts"]
+    box_id, moved_id = (part["id"] for part in parts)
+    model = orjson.loads(orjson.dumps(encode_kernel_shapes(mapping), default=default))
+    messages = queue.Queue()
+
+    def handle(socket):
+        first = socket.recv()
+        if isinstance(first, bytes):
+            first = first.decode()
+        if first.startswith("L:"):
+            messages.put(("listener", socket))
+            for _ in socket:
+                pass
+        else:
+            messages.put((first[:1], json.loads(first[2:])))
+
+    with serve(handle, "127.0.0.1", 0) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-u", "-m", "ocp_vscode",
+             "--step-backend" if step_mode else "--backend",
+             "--port", str(server.socket.getsockname()[1])],
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            kind, listener = messages.get(timeout=60)
+            assert kind == "listener"
+            if step_mode:
+                listener.send(json.dumps({"model": {"parts": [{"id": "bad", "shape": {}, "loc": None}]}}))
+                kind, failure = messages.get(timeout=30)
+                assert kind == "A"
+                assert failure["ok"] is False
+                assert failure["error"]
+
+                listener.send(json.dumps({
+                    "model": {"parts": [{
+                        "id": "missing", "shape": {"kernel": "unregistered", "obj": ""},
+                        "loc": None,
+                    }]},
+                }))
+                kind, failure = messages.get(timeout=30)
+                assert kind == "A"
+                assert failure["ok"] is False
+                assert "missing" in failure["error"]
+
+            listener.send(json.dumps({"model": model}))
+            if step_mode:
+                kind, success = messages.get(timeout=60)
+                assert (kind, success) == ("A", {"ok": True})
+
+            listener.send(json.dumps({
+                "command": "status",
+                "text": {
+                    "activeTool": "DistanceMeasurement",
+                    "selectedShapeIDs": [box_id, moved_id, False],
+                },
+            }))
+            kind, response = messages.get(timeout=30)
+            assert kind == "R"
+            assert response["result"][0]["distance"] == pytest.approx(6)
+        finally:
+            process.terminate()
+            process.communicate(timeout=30)
+            server.shutdown()
+            thread.join(timeout=30)

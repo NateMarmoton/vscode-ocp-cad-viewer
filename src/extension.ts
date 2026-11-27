@@ -229,7 +229,7 @@ export async function activate(context: vscode.ExtensionContext) {
     output.debug("extension.activate: OCP CAD Viewer");
 
     let statusManager = createStatusManager();
-    let libraryManager = createLibraryManager(statusManager);
+    let libraryManager = createLibraryManager(statusManager, context.extensionUri);
 
     //	Statusbar
 
@@ -248,10 +248,11 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     statusBarItem.command = "ocpCadViewer.toggleWatch";
     context.subscriptions.push(statusBarItem);
+    const stepEditors = new StepEditorProvider(context, statusManager, statusBarItem);
     context.subscriptions.push(
         vscode.window.registerCustomEditorProvider(
             StepEditorProvider.viewType,
-            new StepEditorProvider(context, statusManager, statusBarItem),
+            stepEditors,
             { webviewOptions: { retainContextWhenHidden: true } }
         )
     );
@@ -371,11 +372,14 @@ export async function activate(context: vscode.ExtensionContext) {
         // A changed viewer setting reaches an open viewer now, not only when
         // the viewer is reopened.
         if (
-            controller?.isStarted() &&
             (event.affectsConfiguration("OcpCadViewer.view") ||
                 event.affectsConfiguration("OcpCadViewer.render"))
         ) {
-            await controller.pushSettings();
+            const updates = [stepEditors.pushSettings()];
+            if (controller?.isStarted()) {
+                updates.push(controller.pushSettings());
+            }
+            await Promise.all(updates);
         }
     });
 
@@ -790,7 +794,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                     });
                 }
-            });
+            }, arg);
         })
     );
 

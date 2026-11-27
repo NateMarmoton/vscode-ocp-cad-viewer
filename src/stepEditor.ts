@@ -11,6 +11,7 @@ class StepDocument implements vscode.CustomDocument {
 
 export class StepEditorProvider implements vscode.CustomReadonlyEditorProvider<StepDocument> {
     public static readonly viewType = "ocpCadViewer.stepEditor";
+    private readonly controllers = new Set<OCPCADController>();
 
     constructor(
         private readonly context: vscode.ExtensionContext,
@@ -22,22 +23,31 @@ export class StepEditorProvider implements vscode.CustomReadonlyEditorProvider<S
         return new StepDocument(uri);
     }
 
+    async pushSettings(): Promise<void> {
+        await Promise.all([...this.controllers].map(controller => controller.pushSettings()));
+    }
+
     resolveCustomEditor(
         document: StepDocument,
         panel: vscode.WebviewPanel,
         token: vscode.CancellationToken
     ): void {
+        // Each STEP tab owns its controller rather than the shared Python viewer.
         const controller = new OCPCADController(this.context, 0, this.statusManager, this.statusBar);
+        this.controllers.add(controller);
         let closed = false;
         panel.onDidDispose(() => {
             closed = true;
+            this.controllers.delete(controller);
             void controller.dispose();
         });
         const cancellation = token.onCancellationRequested(() => {
             closed = true;
+            this.controllers.delete(controller);
             void controller.dispose();
         });
         panel.webview.options = { enableScripts: true };
+        // Return before awaiting startup: VS Code must display the webview so it can signal readiness.
         void (async () => {
             try {
                 if (document.uri.scheme !== "file") {
@@ -52,6 +62,7 @@ export class StepEditorProvider implements vscode.CustomReadonlyEditorProvider<S
                 }
                 await controller.startStep(panel, python, document.uri.fsPath);
             } catch (error) {
+                this.controllers.delete(controller);
                 await controller.dispose();
                 if (closed) {
                     return;

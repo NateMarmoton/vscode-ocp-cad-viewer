@@ -43,7 +43,20 @@ limitations under the License.
             // are imported from the URLs in it.
             let page = null;
             let settings = null;
+            let stepDisplay = null;
             const pending = [];
+
+            function setMeasurementEnabled(enabled) {
+                if (!stepDisplay) return;
+                for (const name of ["distance", "properties"]) {
+                    const button = stepDisplay.clickButtons[name];
+                    if (!enabled && button.get()) {
+                        button.set(false);
+                        button.action(name, false);
+                    }
+                    button.html.querySelector("input").disabled = !enabled;
+                }
+            }
 
             function send(command, message) {
                 vscode.postMessage({ command: command, text: message });
@@ -51,15 +64,34 @@ limitations under the License.
 
             async function init(paths, values) {
                 settings = values;
+                if (settings.isStep) {
+                    document.getElementById("step-loading").hidden = false;
+                }
 
                 const style = document.createElement("link");
                 style.rel = "stylesheet";
                 style.href = paths.style;
                 document.head.appendChild(style);
 
-                const { Viewer, Display, Timer } = await import(paths.renderer);
+                const { Viewer, Display: BaseDisplay, Timer } = await import(paths.renderer);
                 const { createPage } = await import(paths.core);
 
+                const Display = settings.isStep
+                    ? class extends BaseDisplay {
+                          constructor(...args) {
+                              super(...args);
+                              stepDisplay = this;
+                              setMeasurementEnabled(false);
+                          }
+                          _toggleClickButton(name) {
+                              if (["distance", "properties"].includes(name) &&
+                                  this.clickButtons[name].html.querySelector("input").disabled) {
+                                  return;
+                              }
+                              super._toggleClickButton(name);
+                          }
+                      }
+                    : BaseDisplay;
                 page = createPage({
                     Viewer,
                     Display,
@@ -93,12 +125,14 @@ limitations under the License.
                     keymap: settings.keymap
                 });
                 send("ready", {});
+                // Deliver messages that arrived while the renderer modules were loading.
                 for (const data of pending.splice(0)) {
                     dispatch(data);
                 }
             }
 
             function dispatch(data) {
+                // STEP startup needs a render acknowledgement; keep normal viewer behavior unchanged.
                 if (!settings.isStep) {
                     page.handleMessage(data);
                     return;
@@ -123,6 +157,14 @@ limitations under the License.
                     init(data.paths, data.settings).catch((error) =>
                         send("initializationError", String(error))
                     );
+                } else if (data.type === "stepReady") {
+                    document.getElementById("step-loading").hidden = true;
+                    setMeasurementEnabled(true);
+                } else if (data.type === "stepUnavailable") {
+                    document.getElementById("step-loading").textContent =
+                        "Measurements unavailable. Check the OCP CAD Viewer output and reopen the file.";
+                    document.getElementById("step-loading").hidden = false;
+                    setMeasurementEnabled(false);
                 } else if (page == null) {
                     pending.push(data);
                 } else {
@@ -157,5 +199,8 @@ limitations under the License.
 
     <body style="padding: 0px; width: fit-content">
         <div id="cad_viewer"></div>
+        <div id="step-loading" hidden role="status" style="position: fixed; top: 8px; right: 8px; z-index: 9999; padding: 6px 10px; pointer-events: none; background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); border: 1px solid var(--vscode-widget-border)">
+            Loading measurement geometry...
+        </div>
     </body>
 </html>

@@ -4,12 +4,20 @@ All notable changes to the "OCP CAD Viewer" extension will be documented in this
 
 ## Unreleased
 
-- Fix Windows Quickstart/library installations failing in PowerShell: execute
-  batch recipes in `cmd.exe` and quote temporary batch-file paths.
+- Bundle the matching Python backend wheel in the VSIX and use it for built-in
+  Quickstart/backend installation, including replacement of same-version PyPI
+  packages, so setup preserves STEP support. Custom recipes remain unchanged.
+- Check that the selected Python backend supports STEP viewing and warn before
+  Quickstart or the library manager may replace an editable `ocp_vscode` install.
+- Fix Windows Quickstart/library installations failing in PowerShell: run
+  built-in recipes in `cmd.exe`, preserve configured shells for custom recipes,
+  and quote temporary batch-file paths.
 - Open STEP/STP components and assemblies directly in a read-only viewer with
-  measurements. Each editor uses an isolated backend and does not execute
-  adjacent Python scripts or take over Python `show()` sessions. Install the
+  measurements. Measurement controls wait for measurement geometry to load, and
+  backend failures are reported. Each editor uses an isolated backend and does
+  not execute adjacent Python scripts or take over Python `show()` sessions. Install the
   updated `ocp-vscode` package and an OCCT provider in the selected interpreter.
+- Apply live viewer setting changes to open STEP editors.
 
 ## 4.3.0
 
