@@ -43,6 +43,7 @@ limitations under the License.
             // are imported from the URLs in it.
             let page = null;
             let settings = null;
+            const pending = [];
 
             function send(command, message) {
                 vscode.postMessage({ command: command, text: message });
@@ -64,6 +65,7 @@ limitations under the License.
                     Display,
                     Timer,
                     send,
+                    listen: false,
                     theme: settings.theme,
                     // Only what this host differs on. Every number the renderer
                     // itself defines comes from the core, so two clients cannot
@@ -90,13 +92,41 @@ limitations under the License.
                     treeWidth: settings.treeWidth,
                     keymap: settings.keymap
                 });
+                send("ready", {});
+                for (const data of pending.splice(0)) {
+                    dispatch(data);
+                }
+            }
+
+            function dispatch(data) {
+                if (!settings.isStep) {
+                    page.handleMessage(data);
+                    return;
+                }
+                try {
+                    page.handleMessage(data);
+                    if (data.type === "data") {
+                        if (!data.data?.shapes?.parts?.length) {
+                            throw new Error("The model contains no drawable shapes");
+                        }
+                        send("modelLoaded", {});
+                    }
+                } catch (error) {
+                    send("modelLoadError", String(error));
+                }
             }
 
             window.addEventListener("message", (event) => {
                 const data =
                     typeof event.data === "string" ? JSON.parse(event.data) : event.data;
                 if (data.type === "init") {
-                    init(data.paths, data.settings);
+                    init(data.paths, data.settings).catch((error) =>
+                        send("initializationError", String(error))
+                    );
+                } else if (page == null) {
+                    pending.push(data);
+                } else {
+                    dispatch(data);
                 }
             });
 
@@ -121,6 +151,7 @@ limitations under the License.
                     send("started", {});
                 }, 200);
             });
+            window.addEventListener("resize", () => page?.resize(), true);
         </script>
     </head>
 

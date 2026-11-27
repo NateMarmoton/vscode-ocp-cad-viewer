@@ -125,7 +125,10 @@ export async function installLib(
         }
     }
 
-    const shellConfig = getAutomationShellConfig();
+    // Windows install recipes and the conda-unset wrapper use batch syntax.
+    const shellConfig = process.platform === "win32"
+        ? { shellPath: process.env.COMSPEC || "cmd.exe", shellArgs: [] }
+        : getAutomationShellConfig();
     let term = vscode.window.createTerminal({
         name: "Library Installations",
         ...shellConfig
@@ -133,6 +136,9 @@ export async function installLib(
     term.show();
     const delay = vscode.workspace.getConfiguration("OcpCadViewer.advanced")["terminalDelay"];
     let listener = vscode.window.onDidCloseTerminal((e) => {
+        if (e !== term) {
+            return;
+        }
         libraryManager.refresh();
 
         if (["cadquery", "build123d"].includes(library)) {
@@ -145,8 +151,7 @@ export async function installLib(
         listener.dispose();
     });
     await new Promise((resolve) => setTimeout(resolve, delay));
-    commands.push("exit");
-    const command = commands.join(" && ");
+    const command = [...commands, "exit"].join(" && ");
     const shellCommandPrefix =
         vscode.workspace.getConfiguration("OcpCadViewer.advanced")["shellCommandPrefix"];
     term.sendText(shellCommandPrefix + command, true);
@@ -236,9 +241,10 @@ export class LibraryManagerProvider implements vscode.TreeDataProvider<Library> 
                     let tempPath = process.env["TEMP"] || ".";
                     let code = "set CONDA_PREFIX=\n";
                     code = code + command;
-                    command = path.join(tempPath, "__inst_with_pip__.cmd");
-                    fs.writeFileSync(command, code);
-                    output.info(`created batch file ${command} with commands:`);
+                    const batchPath = path.join(tempPath, "__inst_with_pip__.cmd");
+                    fs.writeFileSync(batchPath, code);
+                    command = `"${batchPath}"`;
+                    output.info(`created batch file ${batchPath} with commands:`);
                     output.info("\n" + code);
                 } else {
                     command = "env -u CONDA_PREFIX " + command;

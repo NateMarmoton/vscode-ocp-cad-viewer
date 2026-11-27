@@ -2,6 +2,15 @@
 
 All notable changes to the "OCP CAD Viewer" extension will be documented in this file.
 
+## Unreleased
+
+- Fix Windows Quickstart/library installations failing in PowerShell: execute
+  batch recipes in `cmd.exe` and quote temporary batch-file paths.
+- Open STEP/STP components and assemblies directly in a read-only viewer with
+  measurements. Each editor uses an isolated backend and does not execute
+  adjacent Python scripts or take over Python `show()` sessions. Install the
+  updated `ocp-vscode` package and an OCCT provider in the selected interpreter.
+
 ## 4.3.0
 
 - **Viewer changes**

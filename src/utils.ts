@@ -99,19 +99,24 @@ export function jupyterExtensionInstalled() {
 class PythonPath {
     public static async getPythonPath(
         document?: vscode.TextDocument,
-        notify = false
+        notify = false,
+        resource?: vscode.Uri,
+        requireSelection = false
     ): Promise<string> {
         const pythonApi: PythonExtension = await PythonExtension.api();
-        const environmentPath = pythonApi.environments.getActiveEnvironmentPath();
+        const environmentPath = pythonApi.environments.getActiveEnvironmentPath(resource ?? document?.uri);
         const environment = await pythonApi.environments.resolveEnvironment(environmentPath);
-        if (environment != null) {
+        if (environment?.executable.uri != null) {
             if (notify) {
                 output.info(
                     `utils.PythonPath: '${environment.path}', environment: ${environment.environment?.type}, ${environment.environment?.name}`
                 );
             }
-            return environment.path;
+            return environment.executable.uri.fsPath;
         } else {
+            if (requireSelection) {
+                throw new Error("Select a valid Python interpreter for this STEP file.");
+            }
             output.debug(`utils.PythonPath: 'python', environment: DEFAULT`);
             vscode.window.showErrorMessage(
                 "No Python environment seems to be selected, falling back to default - might not work!"
@@ -174,6 +179,10 @@ export async function isUvVenv(python: string) {
 export function getPythonPath(notify = false) {
     let editor = getEditor();
     return PythonPath.getPythonPath(editor?.document, notify);
+}
+
+export function getPythonPathForResource(resource: vscode.Uri) {
+    return PythonPath.getPythonPath(undefined, true, resource, true);
 }
 
 export function getPythonEnv() {

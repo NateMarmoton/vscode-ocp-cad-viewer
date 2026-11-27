@@ -14,10 +14,24 @@
     "Other"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onCustomEditor:ocpCadViewer.stepEditor"
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "customEditors": [
+      {
+        "viewType": "ocpCadViewer.stepEditor",
+        "displayName": "OCP CAD Viewer",
+        "selector": [
+          { "filenamePattern": "*.step" },
+          { "filenamePattern": "*.stp" },
+          { "filenamePattern": "*.STEP" },
+          { "filenamePattern": "*.STP" }
+        ],
+        "priority": "default"
+      }
+    ],
     "commands": [
       {
         "command": "ocpCadViewer.toggleWatch",

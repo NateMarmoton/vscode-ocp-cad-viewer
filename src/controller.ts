@@ -26,6 +26,7 @@ import { StatusManagerProvider } from "./statusManager";
 import { getPythonPath, getTempFolder } from "./utils";
 import { removeState, getConfig } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
+import { ChildProcess, spawn } from "child_process";
 
 /**
  * The modifier keys for the platform VS Code runs on - where the keys are
@@ -50,8 +51,6 @@ function modifierKeys(options: vscode.WorkspaceConfiguration): Record<string, st
     return configured["default"] ?? configured["macOS"];
 }
 
-var serverStarted = false;
-
 interface Message {
     type: string;
     action: string;
@@ -59,6 +58,15 @@ interface Message {
 }
 
 export class OCPCADController {
+    private serverStarted = false;
+    private disposed = false;
+    private readonly stateChanged = new vscode.EventEmitter<void>();
+    private webviewReady = false;
+    private modelLoaded = false;
+    private sessionError: string | undefined;
+    private backendProcess: ChildProcess | undefined;
+    private loaderProcess: ChildProcess | undefined;
+    private isolated = false;
     server: Server | undefined;
     wss: WebSocketServer | undefined;
     pythonListener: WebSocket | undefined;
@@ -92,7 +100,7 @@ export class OCPCADController {
     }
 
     public isStarted(): boolean {
-        return serverStarted;
+        return this.serverStarted;
     }
 
     public async logo() {
@@ -124,7 +132,8 @@ export class OCPCADController {
                 glass: conf["glass"],
                 tools: conf["tools"],
                 up: conf["up"],
-                control: conf["control"]
+                control: conf["control"],
+                isStep: this.isolated
             }
         });
     }
@@ -214,50 +223,145 @@ export class OCPCADController {
     }
 
     async start(column: number) {
-        if (!serverStarted) {
-            serverStarted = await this.startCommandServer();
-            if (serverStarted) {
+        if (!this.serverStarted) {
+            this.serverStarted = await this.startCommandServer();
+            if (this.serverStarted) {
                 output.debug("OCPCADController.start: Starting websocket server ...");
                 await OCPCADViewer.createOrShow(this.context.extensionUri, this, column);
                 let panel = OCPCADViewer.currentPanel;
-                this.view = panel?.getView();
-                if (this.view !== undefined) {
-                    // The page is a static file: nothing is substituted into
-                    // it, and what it cannot know arrives in the `init` message
-                    // below. display.ts existed to do that substituting.
-                    const htmlPath = vscode.Uri.joinPath(
-                        this.context.extensionUri,
-                        "resources",
-                        "viewer.html"
-                    );
-                    OCPCADViewer.currentPanel?.update(
-                        fs.readFileSync(htmlPath.fsPath, "utf8")
-                    );
-
-                    this.view.onDidReceiveMessage((message) => {
-                        const msg = message;
-                        if (msg.command === "status") {
-                            this.viewer_message = message;
-                        } else if (msg.command === "log") {
-                            output.debug("Viewer.log: " + (msg.text ? msg.text : ""));
-                        } else if (msg.command === "started") {
-                            this.logo();
-                            output.info("OCPCADController.start: Logo displayed ...");
-                        } else {
-                            output.info("OCPCADController.start: " + msg.text);
-                        }
-                        if (this.pythonListener !== undefined) {
-                            output.debug("Sending message to python: " + message);
-                            this.pythonListener.send(JSON.stringify(message));
-                        } else {
-                            this.notifyBackendMissing(msg);
-                        }
-                    });
+                if (panel !== undefined) {
+                    this.attachViewer(panel);
                 }
                 output.debug("OCPCADController.start: Starting backend ...");
                 await this.startBackend();
             }
         }
+    }
+
+    private attachViewer(panel: OCPCADViewer) {
+        this.view = panel.getView();
+        this.view.onDidReceiveMessage((message) => {
+            const msg = message;
+            if (msg.command === "status") {
+                this.viewer_message = message;
+            } else if (msg.command === "log") {
+                output.debug("Viewer.log: " + (msg.text ? msg.text : ""));
+            } else if (msg.command === "started") {
+                void this.logo();
+            } else if (msg.command === "ready") {
+                this.webviewReady = true;
+                this.stateChanged.fire();
+            } else if (msg.command === "modelLoaded") {
+                this.modelLoaded = true;
+                output.debug("STEP model rendered in viewer");
+                this.stateChanged.fire();
+            } else if (msg.command === "initializationError" || msg.command === "modelLoadError") {
+                this.failSession(`Viewer error: ${msg.text}`);
+            }
+            if (this.pythonListener !== undefined && this.pythonListener.readyState === WebSocket.OPEN) {
+                this.pythonListener.send(JSON.stringify(message));
+            } else {
+                this.notifyBackendMissing(msg);
+            }
+        });
+        const htmlPath = vscode.Uri.joinPath(this.context.extensionUri, "resources", "viewer.html");
+        panel.update(fs.readFileSync(htmlPath.fsPath, "utf8"));
+    }
+
+    private failSession(message: string) {
+        if (!this.disposed) {
+            const alreadyLoaded = this.modelLoaded && this.sessionError === undefined;
+            this.sessionError = message;
+            output.error(message);
+            this.stateChanged.fire();
+            if (this.isolated && alreadyLoaded) {
+                void vscode.window.showErrorMessage(`OCP CAD Viewer: ${message}`);
+            }
+        }
+    }
+
+    private waitUntil(predicate: () => boolean, description: string, timeout: number): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const finish = () => {
+                if (this.disposed || this.sessionError || predicate()) {
+                    clearTimeout(timer);
+                    subscription.dispose();
+                    if (this.disposed) {
+                        reject(new Error("Viewer was closed."));
+                    } else if (this.sessionError) {
+                        reject(new Error(this.sessionError));
+                    } else {
+                        resolve();
+                    }
+                }
+            };
+            const subscription = this.stateChanged.event(finish);
+            const timer = setTimeout(() => {
+                subscription.dispose();
+                reject(new Error(`Timed out waiting for ${description}.`));
+            }, timeout);
+            finish();
+        });
+    }
+
+    public async startStep(panel: vscode.WebviewPanel, python: string, filename: string) {
+        this.isolated = true;
+        this.serverStarted = await this.startCommandServer();
+        if (this.disposed) {
+            await this.stopCommandServer();
+            throw new Error("Viewer was closed.");
+        }
+        if (!this.serverStarted) {
+            throw new Error("Could not start the STEP viewer server.");
+        }
+        const viewer = OCPCADViewer.attach(panel, this);
+        this.attachViewer(viewer);
+
+        const backend = spawn(python, ["-I", "-u", "-m", "ocp_vscode", "--backend", "--port", String(this.port)], {
+            cwd: getTempFolder(),
+            shell: false
+        });
+        this.backendProcess = backend;
+        let backendOutput = "";
+        const record = (data: Buffer) => {
+            const text = data.toString();
+            backendOutput = (backendOutput + text).slice(-8000);
+            output.info(`STEP backend: ${text.trimEnd()}`);
+        };
+        backend.stdout?.on("data", record);
+        backend.stderr?.on("data", record);
+        backend.on("error", (error) => this.failSession(`Cannot start Python backend '${python}': ${error.message}`));
+        backend.on("exit", (code, signal) => {
+            this.backendProcess = undefined;
+            this.failSession(`Python backend exited (${code ?? signal}). ${backendOutput.trim()}`);
+        });
+        await this.waitUntil(() => this.webviewReady && this.pythonListener !== undefined, "viewer and measurement backend", 60000);
+
+        const loader = spawn(python, ["-I", "-u", "-m", "ocp_vscode", "--show-step", filename, "--port", String(this.port)], {
+            cwd: getTempFolder(),
+            shell: false
+        });
+        this.loaderProcess = loader;
+        let loaderOutput = "";
+        const recordLoader = (data: Buffer) => {
+            const text = data.toString();
+            loaderOutput = (loaderOutput + text).slice(-12000);
+            output.info(`STEP loader: ${text.trimEnd()}`);
+        };
+        loader.stdout?.on("data", recordLoader);
+        loader.stderr?.on("data", recordLoader);
+        loader.on("error", (error) => this.failSession(`Cannot start STEP loader '${python}': ${error.message}`));
+        let loaderSucceeded = false;
+        loader.on("close", (code, signal) => {
+            this.loaderProcess = undefined;
+            if (code === 0) {
+                loaderSucceeded = true;
+                this.stateChanged.fire();
+            } else {
+                this.failSession(`STEP loader exited (${code ?? signal}). ${loaderOutput.trim()}`);
+            }
+        });
+        await this.waitUntil(() => loaderSucceeded && this.modelLoaded, "STEP model to load", 300000);
     }
 
     public startCommandServer(): Promise<boolean> {
@@ -307,6 +411,7 @@ export class OCPCADController {
                         } else if (messageType === "L") {
                             this.pythonListener = socket;
                             this.backendHasRegistered = true;
+                            this.stateChanged.fire();
                             output.debug(`OCPCADController.messages: ${data} registered`);
                         } else if (messageType === "B") {
                             if (this.pythonListener !== undefined) {
@@ -336,6 +441,9 @@ export class OCPCADController {
                     // );
                     if (this.pythonListener === socket) {
                         this.pythonListener = undefined;
+                        if (this.isolated) {
+                            this.failSession("STEP measurement backend disconnected.");
+                        }
                         output.debug("Listener deregistered");
                     }
                 });
@@ -354,7 +462,11 @@ export class OCPCADController {
                 resolve(false);
             });
 
-            httpServer.listen(this.port, () => {
+            httpServer.listen(this.port, this.isolated ? "127.0.0.1" : undefined, () => {
+                const address = httpServer.address();
+                if (address !== null && typeof address !== "string") {
+                    this.port = address.port;
+                }
                 output.info(
                     `OCPCADController.startCommandServer: Server listening on port ${this.port}`
                 );
@@ -475,10 +587,15 @@ export class OCPCADController {
     }
 
     public async dispose() {
-        if (!serverStarted) {
+        if (this.disposed) {
             return;
         }
-        serverStarted = false;
+        this.disposed = true;
+        this.stateChanged.fire();
+        if (!this.serverStarted) {
+            return;
+        }
+        this.serverStarted = false;
         output.debug("OCPCADController.dispose");
 
         // Polite stop is best-effort; closing the WS below is what actually
@@ -492,12 +609,17 @@ export class OCPCADController {
 
         await this.stopCommandServer();
 
+        this.loaderProcess?.kill();
+        this.backendProcess?.kill();
         this.pythonBackendTerminal?.dispose();
         this.pythonBackendTerminal = undefined;
 
-        await removeState(this.port);
-        this.statusController.refresh("<none>");
-        this.statusBarItem.hide();
+        if (!this.isolated) {
+            await removeState(this.port);
+            this.statusController.refresh("<none>");
+            this.statusBarItem.hide();
+        }
+        this.stateChanged.dispose();
         output.info("OCPCADController.dispose: Server is shut down");
     }
 }

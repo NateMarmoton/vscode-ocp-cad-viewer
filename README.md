@@ -109,6 +109,26 @@ This extension is _not_ available on the [OpenVSX marketplace](https://open-vsx.
 
 ## Usage
 
+### Opening STEP files
+
+Open a `.step` or `.stp` file in a trusted workspace to view its components or
+assembly in the read-only OCP CAD Viewer editor. The usual viewer controls,
+including Properties and Distance measurements, are available. To use a
+different editor, right-click the file and choose **Open With...** or use
+**Reopen Editor With...**.
+
+Select a Python interpreter for the file's workspace folder with the Python
+extension. Install the matching, updated `ocp-vscode` Python package and an
+OCCT provider in that interpreter; an older `ocp-vscode` without STEP support
+cannot open these files. If loading fails, check the selected interpreter and
+the OCP CAD Viewer output channel. Local files are supported; non-file URIs
+are not currently supported.
+
+Each STEP editor has its own viewer and measurement backend. STEP sessions are
+not listed for automatic Python `show()` discovery and do not replace the
+normal Python viewer. The file is read directly; adjacent Python scripts are
+not run. Close and reopen the editor after changing its interpreter.
+
 ### Running code with VS Code's "Run" menu
 
 The simplest way to run a Python script with OCP CAD Viewer is via VS Code's built-in **Run** menu:
@@ -136,6 +156,12 @@ After each step, the debugger checks all variables in `locals()` for being CAD o
 ### Library Manager
 
 The "Library Manager" in the _OCP CAD Viewer_ sidebar lets you install or upgrade _build123d_, _cadquery_, _ipykernel_, _ocp_viewer_core_ and _ocp_tessellate_ from VS Code. See [Viewer and Library Manager](https://bernhard-42.github.io/ocp_viewer_docs/viewers/ocp_vscode/managers/) for the default install commands, placeholder substitution, and `uv add` override.
+
+On Windows, library installations and Quickstart use `cmd.exe` because the
+installation recipes use batch syntax. Other terminals retain their configured
+shell. When testing an unreleased backend installed editable from this repository,
+avoid Quickstart's published `ocp-vscode` recipe; install any missing CAD library
+separately to preserve the development backend.
 
 ### Extra topics
 

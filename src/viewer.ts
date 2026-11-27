@@ -75,7 +75,7 @@ export class OCPCADViewer {
                     retainContextWhenHidden: true
                 }
             );
-            OCPCADViewer.currentPanel = new OCPCADViewer(panel, extensionUri);
+            OCPCADViewer.currentPanel = new OCPCADViewer(panel, _controller, true);
 
             // delete old tabs called "OCP CAD Viewer"
             for (var tab of tabs) {
@@ -92,7 +92,15 @@ export class OCPCADViewer {
         vscode.commands.executeCommand("ocpCadViewer.ocpCadViewer");
     }
 
-    private constructor(panel: vscode.WebviewPanel, extensionUri: vscode.Uri) {
+    public static attach(panel: vscode.WebviewPanel, controller: OCPCADController) {
+        return new OCPCADViewer(panel, controller, false);
+    }
+
+    private constructor(
+        panel: vscode.WebviewPanel,
+        private readonly controller: OCPCADController,
+        private readonly singleton: boolean
+    ) {
         this._panel = panel;
 
         this._panel.onDidDispose(
@@ -165,9 +173,11 @@ export class OCPCADViewer {
     public async dispose() {
         output.debug("OCPCADViewer.dispose: OCP CAD Viewer dispose");
 
-        OCPCADViewer.currentPanel = undefined;
+        if (this.singleton && OCPCADViewer.currentPanel === this) {
+            OCPCADViewer.currentPanel = undefined;
+        }
 
-        await OCPCADViewer.controller?.dispose();
+        await this.controller.dispose();
 
         this._panel.dispose();
 
@@ -183,7 +193,9 @@ export class OCPCADViewer {
         if (div !== "") {
             output.debug("OCPCADViewer.update: Updating webview");
             const webview = this._panel.webview;
-            this._panel.title = "OCP CAD Viewer";
+            if (this.singleton) {
+                this._panel.title = "OCP CAD Viewer";
+            }
             webview.html = div;
         }
     }

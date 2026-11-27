@@ -50,17 +50,27 @@ def main():
         epilog=MOVED,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--backend",
         action="store_true",
         help="Run the measurement backend, which is what this module is for",
     )
+    mode.add_argument("--show-step", metavar="FILE", help="Show a STEP file in a viewer")
     parser.add_argument("--port", type=int, help="Port the viewer listens on")
     args = parser.parse_args()
 
     # `python -m ocp_vscode` with no arguments started the standalone viewer for
     # years, so that is the command people will type. Say where it went rather
     # than answering with an argparse usage line.
+    if args.show_step is not None:
+        if args.port is None:
+            parser.error("--show-step needs --port")
+        from ocp_vscode.step import show_step
+
+        show_step(args.show_step, args.port)
+        return
+
     if not args.backend:
         print(MOVED)
         return

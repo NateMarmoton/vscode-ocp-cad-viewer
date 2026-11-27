@@ -52,6 +52,7 @@ import { createDemoFile } from "./demo";
 
 import { updateState, getConnctionFile, getConfigFile, removeOldLockfile } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
+import { StepEditorProvider } from "./stepEditor";
 
 function check_upgrade(libraryManager: LibraryManagerProvider) {
     const ocp_vscode_lib = libraryManager.installed["ocp_vscode"];
@@ -247,6 +248,13 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     statusBarItem.command = "ocpCadViewer.toggleWatch";
     context.subscriptions.push(statusBarItem);
+    context.subscriptions.push(
+        vscode.window.registerCustomEditorProvider(
+            StepEditorProvider.viewType,
+            new StepEditorProvider(context, statusManager, statusBarItem),
+            { webviewOptions: { retainContextWhenHidden: true } }
+        )
+    );
     // Status bar will be shown when viewer starts
 
     const extension = vscode.extensions.getExtension("ms-python.python")!;
