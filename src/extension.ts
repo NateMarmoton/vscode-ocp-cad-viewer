@@ -250,7 +250,10 @@ export async function activate(context: vscode.ExtensionContext) {
     statusBarItem.command = "ocpCadViewer.toggleWatch";
     context.subscriptions.push(statusBarItem);
     const stepEditors = new StepEditorProvider(context, statusManager, statusBarItem);
-    const stepPython = registerStepPython(context, statusManager);
+    const stepPython = registerStepPython(context, statusManager, async () => {
+        await activationReady;
+        await refreshInterpreter();
+    });
     context.subscriptions.push(
         vscode.window.registerCustomEditorProvider(
             StepEditorProvider.viewType,

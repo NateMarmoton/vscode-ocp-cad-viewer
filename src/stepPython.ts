@@ -1,9 +1,10 @@
 import * as vscode from "vscode";
-import { getActivePythonResource, getPythonPathForDisplay, validatePythonPath } from "./utils";
+import {
+    getActivePythonResource, getPythonOverride, getPythonPathForDisplay,
+    setWorkspacePythonOverride, validatePythonPath, getVariableForm
+} from "./utils";
 import { StatusManagerProvider } from "./statusManager";
 import * as output from "./output";
-
-const setting = "stepPythonPath";
 
 export class PythonInterpreterProvider implements vscode.WebviewViewProvider {
     private view?: vscode.WebviewView;
@@ -100,18 +101,23 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
         }
         const generation = ++this.generation;
         void (async () => {
-            const override = vscode.workspace.getConfiguration("OcpCadViewer").get<string>(setting, "");
             const resource = getActivePythonResource();
+            const override = await getPythonOverride(resource);
             let python: string;
             let mode: string;
             try {
                 python = await getPythonPathForDisplay();
-                mode = override ? "" :
-                    `Project default${resource ? ` — ${resource.fsPath}` : ""}`;
+                if (override.source === "workspace") {
+                    mode = `Specified in .code-workspace${override.variable ? ` (${override.variable})` : ""}`;
+                } else if (override.source === "folder") {
+                    mode = `Specified in .vscode\\settings.json${override.variable ? ` (${override.variable})` : ""}`;
+                } else {
+                    mode = `Project default${resource ? ` — ${resource.fsPath}` : ""}`;
+                }
             } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error);
                 output.error(`OCP Python: ${detail}`);
-                python = override || "No project interpreter selected";
+                python = override.path || "No project interpreter selected";
                 mode = `Unavailable: ${detail}`;
             }
             if (this.view !== view || generation !== this.generation) {
@@ -133,7 +139,8 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
 }
 
 export function registerStepPython(
-    context: vscode.ExtensionContext, statusManager: StatusManagerProvider
+    context: vscode.ExtensionContext, statusManager: StatusManagerProvider,
+    onSelectionChanged: () => Promise<void>
 ): PythonInterpreterProvider {
     const provider = new PythonInterpreterProvider(context.extensionUri, statusManager);
     context.subscriptions.push(
@@ -160,31 +167,33 @@ export function registerStepPython(
             }
             try {
                 await validatePythonPath(selection[0].fsPath);
-                await vscode.workspace.getConfiguration("OcpCadViewer").update(
-                    setting, selection[0].fsPath, vscode.ConfigurationTarget.Global
-                );
+                const resource = getActivePythonResource();
+                const variableForm = getVariableForm(selection[0].fsPath, resource);
+                await setWorkspacePythonOverride(variableForm);
                 void vscode.window.showInformationMessage(
-                    "OCP Python interpreter updated. Reopen STEP files to use it."
+                    "OCP Python interpreter updated for this workspace. Reopen STEP files to use it."
                 );
             } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error);
                 output.error(`Cannot specify OCP Python interpreter: ${detail}`);
                 void vscode.window.showErrorMessage(`Cannot specify OCP Python interpreter: ${detail}`);
+                return;
             }
+            await onSelectionChanged();
         }),
         vscode.commands.registerCommand("ocpCadViewer.resetPython", async () => {
             try {
-                await vscode.workspace.getConfiguration("OcpCadViewer").update(
-                    setting, undefined, vscode.ConfigurationTarget.Global
-                );
+                await setWorkspacePythonOverride("");
                 void vscode.window.showInformationMessage(
-                    "OCP CAD Viewer will use the project interpreter. Reopen STEP files to apply the change."
+                    "OCP CAD Viewer will use the project interpreter in this workspace. Reopen STEP files to apply the change."
                 );
             } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error);
                 output.error(`Cannot reset OCP Python interpreter: ${detail}`);
                 void vscode.window.showErrorMessage(`Cannot reset OCP Python interpreter: ${detail}`);
+                return;
             }
+            await onSelectionChanged();
         })
     );
     return provider;

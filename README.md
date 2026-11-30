@@ -124,10 +124,15 @@ different editor, right-click the file and choose **Open With...** or use
 
 The **Viewer Manager** shows the OCP interpreter and provides
 **Specify Python Interpreter** and **Use Default Project Interpreter**.
-The specified interpreter is saved for this machine and used by the STEP
-viewer, viewer backend, Jupyter console, and Library Manager installations.
-It does not change the interpreter VS Code uses to run your Python scripts.
-Install the necessary packages in both environments when they differ.
+The specified interpreter is saved in your workspace settings (`.code-workspace` file or `.vscode\settings.json` per folder).
+It uses `${workspaceFolder}` variables for portability across machines. This setting does not change 
+the interpreter VS Code uses to run your Python scripts. Install the necessary packages in both 
+environments when they differ.
+
+**Selection precedence:**
+1. `.code-workspace` setting (workspace-wide)
+2. `.vscode\settings.json` setting (per folder)
+3. Project interpreter selected in Python Environments extension
 
 **Install OCP Dependencies**, below the interpreter path, installs the bundled
 OCP backend, its Python dependencies, and `cadquery-ocp` for STEP viewing and

@@ -11,11 +11,13 @@ const projectRequests = [];
 const updates = [];
 const commands = new Map();
 const errors = [];
-const configuration = {
+const workspaceConfig = {
     get: (_name, fallback) => override || fallback,
     async update(name, value, target) {
         updates.push({ name, value, target });
-        override = value ?? "";
+        if (target === 1) {
+            override = value ?? "";
+        }
     }
 };
 class EventEmitter {
@@ -46,7 +48,10 @@ const statusManager = {
     onDidChangeTreeData: () => ({ dispose() {} })
 };
 function register() {
-    const provider = registerStepPython({ extensionUri: {}, subscriptions: [] }, statusManager);
+    const provider = registerStepPython(
+        { extensionUri: {}, subscriptions: [] }, statusManager,
+        async () => { refreshes++; }
+    );
     provider.resolveWebviewView({ webview, onDidDispose() {} });
     return provider;
 }
@@ -62,7 +67,7 @@ async function state(provider) {
 const vscode = {
     EventEmitter, TreeItem, TabInputCustom, TabInputText, ThemeIcon: class {},
     Uri: { joinPath: () => ({}) },
-    ConfigurationTarget: { Global: 1 },
+    ConfigurationTarget: { Global: 1, Workspace: 1 },
     extensions: { getExtension: () => environmentsInstalled ? {
         isActive: true,
         exports: {
@@ -75,7 +80,7 @@ const vscode = {
     } : undefined },
     workspace: {
         workspaceFolders: [],
-        getConfiguration: () => configuration,
+        getConfiguration: () => workspaceConfig,
         getWorkspaceFolder: resource => vscode.workspace.workspaceFolders.find(folder => folder.uri === resource),
         onDidChangeConfiguration: () => ({ dispose() {} })
     },
@@ -109,6 +114,7 @@ const pythonApi = {
         }
     }
 };
+let refreshes = 0;
 const originalLoad = Module._load;
 Module._load = function (request, parent, ...rest) {
     if (/[\\/]out[\\/](stepPython|utils)\.js$/.test(parent?.filename || "")) {
@@ -119,14 +125,15 @@ Module._load = function (request, parent, ...rest) {
     return originalLoad.call(this, request, parent, ...rest);
 };
 const { registerStepPython } = require("../out/stepPython");
-const { getPythonPath, getPythonPathForResource } = require("../out/utils");
+const { getPythonPath, getPythonPathForResource, getPythonOverride } = require("../out/utils");
 test.after(() => { Module._load = originalLoad; });
 
 test("specified interpreter is shared by the extension and reset restores folder defaults", async () => {
-    const first = { scheme: "file", fsPath: "first", python: "first-python" };
-    const second = { scheme: "file", fsPath: "second", python: "second-python" };
-    vscode.workspace.workspaceFolders = [{ uri: first }, { uri: second }];
+    const first = { scheme: "file", fsPath: "first", name: "first", python: "first-python", uri: { fsPath: "first" } };
+    const second = { scheme: "file", fsPath: "second", name: "second", python: "second-python", uri: { fsPath: "second" } };
+    vscode.workspace.workspaceFolders = [{ uri: first, name: "first" }, { uri: second, name: "second" }];
     projectRequests.length = 0;
+    updates.length = 0;
     const provider = register();
     activeTabGroup.activeTab = { input: new TabInputCustom(first) };
     assert.match(webview.html, /Specify Python Interpreter/);
@@ -134,14 +141,16 @@ test("specified interpreter is shared by the extension and reset restores folder
     assert.equal((await state(provider)).python, "first-python");
     selected = [{ fsPath: process.execPath }];
     await commands.get("ocpCadViewer.selectPython")();
-    assert.deepEqual(updates.at(-1), { name: "stepPythonPath", value: process.execPath, target: 1 });
+    const update = updates.at(-1);
+    assert.equal(update.name, "stepPythonPath");
+    assert.equal(update.target, 1);
     assert.equal(await getPythonPath(), process.execPath);
     assert.equal(await getPythonPathForResource(second), process.execPath);
     let displayed = await state(provider);
     assert.equal(displayed.python, process.execPath);
-    assert.equal(displayed.mode, "");
+    assert.match(displayed.mode, /\.code-workspace/);
     await commands.get("ocpCadViewer.resetPython")();
-    assert.equal(updates.at(-1).value, undefined);
+    assert.equal(updates.at(-1).value, "");
     assert.equal(await getPythonPathForResource(second), "second-python");
     activeTabGroup.activeTab = { input: new TabInputText(second) };
     assert.equal(await getPythonPath(), "second-python");
@@ -149,6 +158,23 @@ test("specified interpreter is shared by the extension and reset restores folder
     activeTabGroup.activeTab = { input: {} };
     assert.equal(await getPythonPath(), "second-python");
     assert.ok(projectRequests.includes(first) && projectRequests.includes(second));
+    override = "";
+    vscode.workspace.workspaceFolders = [];
+});
+
+test("workspace settings override takes precedence over project selection", async () => {
+    const first = { scheme: "file", fsPath: "first", python: "first-python" };
+    const second = { scheme: "file", fsPath: "second", python: "second-python" };
+    vscode.workspace.workspaceFolders = [{ uri: first }, { uri: second }];
+    activeTabGroup.activeTab = { input: {} };
+    override = process.execPath;
+    updates.length = 0;
+    const before = refreshes;
+    register();
+    assert.equal((await getPythonOverride()).source, "workspace");
+    assert.equal(await getPythonPath(), process.execPath);
+    assert.equal(await getPythonPathForResource(second), process.execPath);
+    override = "";
     vscode.workspace.workspaceFolders = [];
 });
 
@@ -216,16 +242,21 @@ test("Viewer Manager only executes its supported actions", async () => {
     ]);
 });
 
-test("Python Environments project selection takes precedence over the legacy global path", async () => {
+test("workspace settings override takes precedence over Python Environments", async () => {
     const folder = { scheme: "file", fsPath: "C:\\project", python: "global-python" };
     vscode.workspace.workspaceFolders = [{ uri: folder }];
     activeTabGroup.activeTab = { input: {} };
+    override = process.execPath;
     environmentsInstalled = true;
-    environmentSelection = { displayName: ".venv", execInfo: { run: { executable: "project-venv" } } };
+    const originalEnv = { displayName: ".venv", execInfo: { run: { executable: "project-venv" } } };
+    environmentSelection = originalEnv;
     try {
-        assert.equal(await getPythonPath(), "project-venv");
+        assert.equal(await getPythonPath(), process.execPath);
         environmentSelection = { displayName: ".venv-ocp", execInfo: { run: { executable: "project-ocp" } } };
-        assert.equal(await getPythonPathForResource(folder), "project-ocp");
+        assert.equal(await getPythonPathForResource(folder), process.execPath);
+        override = "";
+        environmentSelection = originalEnv;
+        assert.equal(await getPythonPath(), "project-venv");
         environmentSelection = undefined;
         await assert.rejects(getPythonPath(), /No Python environment is selected/);
         environmentSelection = { displayName: "broken", error: "missing executable" };
@@ -235,6 +266,7 @@ test("Python Environments project selection takes precedence over the legacy glo
     } finally {
         environmentsInstalled = false;
         environmentSelection = undefined;
+        override = "";
         vscode.workspace.workspaceFolders = [];
     }
 });

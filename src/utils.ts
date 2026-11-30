@@ -121,6 +121,82 @@ interface PythonEnvironmentSelectionApi {
     onDidChangeEnvironment: vscode.Event<unknown>;
 }
 
+export interface PythonOverride {
+    path: string;
+    source: "workspace" | "folder" | "legacy" | "none";
+    variable?: string;
+}
+
+export function resolveVariables(value: string): string {
+    if (!value) return value;
+
+    const variablePattern = /\$\{workspaceFolder(?::([^}]+))?\}/g;
+    return value.replace(variablePattern, (match, folderName) => {
+        const folders = vscode.workspace.workspaceFolders || [];
+        let targetFolder: vscode.WorkspaceFolder | undefined;
+
+        if (folderName) {
+            targetFolder = folders.find(f => f.name === folderName);
+        } else if (folders.length > 0) {
+            targetFolder = folders[0];
+        }
+
+        return targetFolder ? targetFolder.uri.fsPath : match;
+    });
+}
+
+export function getVariableForm(pythonPath: string, resource?: vscode.Uri): string {
+    if (!pythonPath) return "";
+
+    const folders = vscode.workspace.workspaceFolders || [];
+    if (folders.length === 0) return pythonPath;
+
+    const targetFolder = resource ? vscode.workspace.getWorkspaceFolder(resource) : folders[0];
+    if (!targetFolder) return pythonPath;
+
+    const folderPath = targetFolder.uri.fsPath;
+    if (pythonPath.startsWith(folderPath)) {
+        const relativePath = path.relative(folderPath, pythonPath);
+        const folderName = targetFolder.name;
+        const varName = folderName && folderName !== "." 
+            ? `\${workspaceFolder:${folderName}}`
+            : "\${workspaceFolder}";
+        return `${varName}${path.sep}${relativePath}`;
+    }
+
+    return pythonPath;
+}
+
+export async function getPythonOverride(resource?: vscode.Uri): Promise<PythonOverride> {
+    const folders = vscode.workspace.workspaceFolders || [];
+
+    const workspaceConfig = vscode.workspace.getConfiguration("OcpCadViewer");
+    const workspaceSetting = workspaceConfig.get<string>("stepPythonPath", "");
+    if (workspaceSetting) {
+        const resolved = resolveVariables(workspaceSetting);
+        return { path: resolved, source: "workspace", variable: workspaceSetting };
+    }
+
+    if (resource || folders.length > 0) {
+        const scope = resource || (folders.length === 1 ? folders[0].uri : undefined);
+        if (scope) {
+            const folderConfig = vscode.workspace.getConfiguration("OcpCadViewer", scope);
+            const folderSetting = folderConfig.get<string>("stepPythonPath", "");
+            if (folderSetting) {
+                const resolved = resolveVariables(folderSetting);
+                return { path: resolved, source: "folder", variable: folderSetting };
+            }
+        }
+    }
+
+    return { path: "", source: "none" };
+}
+
+export async function setWorkspacePythonOverride(python: string): Promise<void> {
+    const workspaceConfig = vscode.workspace.getConfiguration("OcpCadViewer");
+    await workspaceConfig.update("stepPythonPath", python, vscode.ConfigurationTarget.Workspace);
+}
+
 export async function getPythonEnvironmentsApi(): Promise<PythonEnvironmentSelectionApi | undefined> {
     const extension = vscode.extensions.getExtension<PythonEnvironmentSelectionApi>("ms-python.vscode-python-envs");
     if (!extension) {
@@ -139,10 +215,10 @@ class PythonPath {
         notify = false,
         resource?: vscode.Uri
     ): Promise<string> {
-        const override = vscode.workspace.getConfiguration("OcpCadViewer").get<string>("stepPythonPath", "");
-        if (override) {
-            await validatePythonPath(override);
-            return override;
+        const override = await getPythonOverride(resource);
+        if (override.path) {
+            await validatePythonPath(override.path);
+            return override.path;
         }
         const target = resource ?? document?.uri;
         const folder = target && vscode.workspace.getWorkspaceFolder(target);

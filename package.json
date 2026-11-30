@@ -216,8 +216,8 @@
         "OcpCadViewer.stepPythonPath": {
           "type": "string",
           "default": "",
-          "scope": "machine",
-          "description": "Absolute path to the Python executable used by OCP CAD Viewer on this machine. Leave empty to use the project interpreter. This setting retains its original name for compatibility."
+          "scope": "resource",
+          "description": "Absolute or ${workspaceFolder}-relative path to the Python executable used by OCP CAD Viewer. Set in .code-workspace for workspace-wide settings or in .vscode/settings.json per folder. Leave empty to use the project interpreter."
         },
         "OcpCadViewer.view.tree_width": {
           "type": "integer",
