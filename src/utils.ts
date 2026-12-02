@@ -279,7 +279,7 @@ class PythonPath {
         notify = false
     ): Promise<string> {
         const pythonApi: PythonExtension = await PythonExtension.api();
-        const environmentPath = pythonApi.environments.getActiveEnvironmentPath();
+        const environmentPath = await selectedEnvironmentPath(document);
         const environment = await pythonApi.environments.resolveEnvironment(environmentPath);
         if (environment != null) {
             if (notify) {

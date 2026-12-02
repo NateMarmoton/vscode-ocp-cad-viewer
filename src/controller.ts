@@ -490,7 +490,24 @@ export class OCPCADController {
             const httpServer = createServer();
             const wss = new WebSocketServer({
                 server: httpServer,
-                maxPayload: 256 * 1024 * 1024
+                maxPayload: 256 * 1024 * 1024,
+                // Only Python talks to this socket: the user's scripts and the
+                // measurement backend's listener, neither of which sends an
+                // Origin header. The webview talks to the extension through
+                // postMessage. An Origin therefore means a web page in some
+                // browser, which could otherwise read the status, push models,
+                // take the backend's place or have screenshots written to any
+                // path.
+                verifyClient: (info, done) => {
+                    if (info.origin === undefined) {
+                        done(true);
+                    } else {
+                        output.info(
+                            `OCPCADController.startCommandServer: refused a connection from origin ${info.origin}`
+                        );
+                        done(false, 403, "Forbidden");
+                    }
+                }
             });
             this.wss = wss;
 
