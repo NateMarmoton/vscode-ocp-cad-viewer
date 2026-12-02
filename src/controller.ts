@@ -613,7 +613,11 @@ export class OCPCADController {
                 resolve(false);
             });
 
-            httpServer.listen(this.port, this.isolated ? "127.0.0.1" : undefined, () => {
+            // Loopback only: without a host Node listens on every interface,
+            // and anyone on the same network could reach the socket. The
+            // Python clients connect to 127.0.0.1 (ocp-viewer-core's
+            // DEFAULT_HOST).
+            httpServer.listen(this.port, "127.0.0.1", () => {
                 const address = httpServer.address();
                 if (address !== null && typeof address !== "string") {
                     this.port = address.port;
