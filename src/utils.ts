@@ -123,8 +123,14 @@ interface PythonEnvironmentSelectionApi {
 
 export interface PythonOverride {
     path: string;
-    source: "workspace" | "folder" | "legacy" | "none";
+    source: "workspaceState" | "folder" | "legacy" | "none";
     variable?: string;
+}
+
+let extensionContext: vscode.ExtensionContext;
+
+export function initializePythonOverrideContext(context: vscode.ExtensionContext): void {
+    extensionContext = context;
 }
 
 export function resolveVariables(value: string): string {
@@ -170,13 +176,16 @@ export function getVariableForm(pythonPath: string, resource?: vscode.Uri): stri
 export async function getPythonOverride(resource?: vscode.Uri): Promise<PythonOverride> {
     const folders = vscode.workspace.workspaceFolders || [];
 
-    const workspaceConfig = vscode.workspace.getConfiguration("OcpCadViewer");
-    const workspaceSetting = workspaceConfig.get<string>("stepPythonPath", "");
-    if (workspaceSetting) {
-        const resolved = resolveVariables(workspaceSetting);
-        return { path: resolved, source: "workspace", variable: workspaceSetting };
+    // 1. Check workspace state first (default save location)
+    if (extensionContext?.workspaceState) {
+        const workspaceStateSetting = extensionContext.workspaceState.get<string>("OcpCadViewer.stepPythonPath", "");
+        if (workspaceStateSetting) {
+            const resolved = resolveVariables(workspaceStateSetting);
+            return { path: resolved, source: "workspaceState", variable: workspaceStateSetting };
+        }
     }
 
+    // 2. Check folder-level override (.vscode\settings.json)
     if (resource || folders.length > 0) {
         const scope = resource || (folders.length === 1 ? folders[0].uri : undefined);
         if (scope) {
@@ -193,8 +202,10 @@ export async function getPythonOverride(resource?: vscode.Uri): Promise<PythonOv
 }
 
 export async function setWorkspacePythonOverride(python: string): Promise<void> {
-    const workspaceConfig = vscode.workspace.getConfiguration("OcpCadViewer");
-    await workspaceConfig.update("stepPythonPath", python, vscode.ConfigurationTarget.Workspace);
+    if (!extensionContext?.workspaceState) {
+        throw new Error("Extension context not initialized");
+    }
+    await extensionContext.workspaceState.update("OcpCadViewer.stepPythonPath", python || undefined);
 }
 
 export async function getPythonEnvironmentsApi(): Promise<PythonEnvironmentSelectionApi | undefined> {

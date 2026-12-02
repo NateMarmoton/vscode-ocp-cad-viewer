@@ -172,8 +172,10 @@ backend fails or disconnects, reopen the file after resolving the reported error
 file is read directly; adjacent Python scripts are not run. Close and reopen
 the editor after changing its interpreter.
 
-Open STEP editors receive live viewer setting changes. Settings that require
-re-tessellation apply when the file is reopened.
+Open STEP editors automatically reload when their file changes, including when
+it is replaced by another application. Measurement tools are unavailable while
+the updated geometry loads. Open editors also receive live viewer setting
+changes; settings that require re-tessellation apply on the next reload.
 
 ### Running code with VS Code's "Run" menu
 

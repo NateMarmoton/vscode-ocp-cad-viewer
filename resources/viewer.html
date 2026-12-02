@@ -157,6 +157,11 @@ limitations under the License.
                     init(data.paths, data.settings).catch((error) =>
                         send("initializationError", String(error))
                     );
+                } else if (data.type === "stepLoading") {
+                    document.getElementById("step-loading").textContent =
+                        "Loading measurement geometry...";
+                    document.getElementById("step-loading").hidden = false;
+                    setMeasurementEnabled(false);
                 } else if (data.type === "stepReady") {
                     document.getElementById("step-loading").hidden = true;
                     setMeasurementEnabled(true);

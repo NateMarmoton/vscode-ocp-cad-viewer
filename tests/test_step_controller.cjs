@@ -147,6 +147,9 @@ function panel() {
                     setImmediate(() => result.emit("ready", {}));
                 } else if (data.type === "stepReady") {
                     result.measurementReady = true;
+                } else if (data.type === "stepLoading") {
+                    result.measurementReady = false;
+                    result.reloading = true;
                 } else if (data.type === "stepUnavailable") {
                     result.measurementUnavailable = true;
                 } else if (typeof data === "string" && JSON.parse(data).type === "data") {
@@ -254,6 +257,61 @@ test("the model appears before the measurement backend acknowledgement", async (
         assert.equal(p.measurementReady, undefined);
         finishBackend();
         await start;
+        assert.equal(p.measurementReady, true);
+    } finally {
+        delayBackend = false;
+        await c.dispose();
+    }
+});
+
+test("STEP reload starts a new loader and waits for updated measurement geometry", async () => {
+    launches.length = 0;
+    const c = controller();
+    const p = panel();
+    try {
+        await c.startStep(p, "python", "C:\\part.step");
+        delayBackend = true;
+        finishBackend = undefined;
+        let completed = false;
+        const reload = c.reloadStep("python", "C:\\part.step").then(() => { completed = true; });
+        while (!finishBackend) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(p.reloading, true);
+        assert.equal(p.measurementReady, false);
+        assert.equal(completed, false);
+        assert.equal(launches.filter(launch => launch.args.includes("--show-step")).length, 2);
+        assert.equal(launches.filter(launch => launch.args.includes("--step-backend")).length, 1);
+        finishBackend();
+        await reload;
+        assert.equal(p.measurementReady, true);
+    } finally {
+        delayBackend = false;
+        await c.dispose();
+    }
+});
+
+test("a late acknowledgement from a failed reload cannot enable measurements for the next model", async () => {
+    const c = controller();
+    const p = panel();
+    try {
+        await c.startStep(p, "python", "C:\\part.step");
+        delayBackend = true;
+        finishBackend = undefined;
+        const first = c.reloadStep("python", "C:\\part.step");
+        while (!finishBackend) await new Promise(resolve => setTimeout(resolve, 5));
+        const acknowledgeFirst = finishBackend;
+        p.emit("modelLoadError", "render failed");
+        await assert.rejects(first, /render failed/);
+
+        finishBackend = undefined;
+        let completed = false;
+        const second = c.reloadStep("python", "C:\\part.step").then(() => { completed = true; });
+        while (!finishBackend) await new Promise(resolve => setTimeout(resolve, 5));
+        acknowledgeFirst();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(completed, false);
+        assert.equal(p.measurementReady, false);
+        finishBackend();
+        await second;
         assert.equal(p.measurementReady, true);
     } finally {
         delayBackend = false;

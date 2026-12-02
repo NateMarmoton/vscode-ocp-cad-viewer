@@ -66,6 +66,9 @@ export class OCPCADController {
     private measurementReady = false;
     private measurementError: string | undefined;
     private stepLoaderStarted = false;
+    private stepLoadId = 0;
+    // Backend acknowledgements are ordered; a late one must not enable tools for a newer model.
+    private readonly pendingStepMeasurements: number[] = [];
     private sessionError: string | undefined;
     private backendProcess: ChildProcess | undefined;
     private loaderProcess: ChildProcess | undefined;
@@ -392,6 +395,28 @@ export class OCPCADController {
         // The loader needs both the renderer and measurement backend to be ready.
         await this.waitUntil(() => this.webviewReady && this.pythonListener !== undefined, "viewer and measurement backend", 60000);
 
+        await this.loadStep(python, filename);
+    }
+
+    public async reloadStep(python: string, filename: string): Promise<void> {
+        if (this.disposed) {
+            throw new Error("Viewer was closed.");
+        }
+        if (!this.pythonListener || this.pythonListener.readyState !== WebSocket.OPEN) {
+            throw new Error("STEP measurement backend disconnected. Reopen the file to restart it.");
+        }
+        this.sessionError = undefined;
+        this.measurementError = undefined;
+        this.modelLoaded = false;
+        this.measurementReady = false;
+        if (!await this.view?.postMessage({ type: "stepLoading" })) {
+            throw new Error("Could not notify the STEP viewer that the file is reloading.");
+        }
+        await this.loadStep(python, filename);
+    }
+
+    private async loadStep(python: string, filename: string): Promise<void> {
+        this.stepLoadId++;
         this.stepLoaderStarted = true;
         const loader = spawn(python, ["-I", "-u", "-m", "ocp_vscode", "--show-step", filename, "--port", String(this.port)], {
             cwd: getTempFolder(),
@@ -408,20 +433,31 @@ export class OCPCADController {
         loader.stderr?.on("data", recordLoader);
         loader.on("error", (error) => this.failSession(`Cannot start STEP loader '${python}': ${error.message}`));
         let loaderSucceeded = false;
-        loader.on("close", (code, signal) => {
-            this.loaderProcess = undefined;
-            if (code === 0) {
-                loaderSucceeded = true;
-                this.stateChanged.fire();
-            } else {
-                this.failSession(`STEP loader exited (${code ?? signal}). ${loaderOutput.trim()}`);
-            }
+        const loaderClosed = new Promise<void>((resolve) => {
+            loader.on("close", (code, signal) => {
+                this.loaderProcess = undefined;
+                if (code === 0) {
+                    loaderSucceeded = true;
+                    this.stateChanged.fire();
+                } else {
+                    this.failSession(`STEP loader exited (${code ?? signal}). ${loaderOutput.trim()}`);
+                }
+                resolve();
+            });
         });
-        await this.waitUntil(
-            () => loaderSucceeded && this.modelLoaded,
-            "STEP model to load",
-            300000
-        );
+        try {
+            await this.waitUntil(
+                () => loaderSucceeded && this.modelLoaded,
+                "STEP model to load",
+                300000
+            );
+        } catch (error) {
+            if (this.loaderProcess === loader) {
+                loader.kill();
+            }
+            await loaderClosed;
+            throw error;
+        }
         try {
             await this.waitUntil(
                 () => this.measurementReady || this.measurementError !== undefined,
@@ -499,6 +535,9 @@ export class OCPCADController {
                             output.debug(`OCPCADController.messages: ${data} registered`);
                         } else if (messageType === "B") {
                             if (this.pythonListener !== undefined) {
+                                if (this.isolated) {
+                                    this.pendingStepMeasurements.push(this.stepLoadId);
+                                }
                                 this.pythonListener.send(data);
                                 socket.send(JSON.stringify({ ok: true }));
                                 output.debug(
@@ -512,6 +551,9 @@ export class OCPCADController {
                             }
                         } else if (messageType === "A" && this.isolated) {
                             const result = JSON.parse(data);
+                            if (this.pendingStepMeasurements.shift() !== this.stepLoadId) {
+                                return;
+                            }
                             if (result.ok === true && !this.measurementError) {
                                 this.measurementReady = true;
                                 this.stateChanged.fire();

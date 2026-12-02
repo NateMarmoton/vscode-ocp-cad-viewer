@@ -3,6 +3,7 @@ import { OCPCADController } from "./controller";
 import { StatusManagerProvider } from "./statusManager";
 import { getPythonPathForResource } from "./utils";
 import * as output from "./output";
+import * as path from "path";
 
 class StepDocument implements vscode.CustomDocument {
     constructor(public readonly uri: vscode.Uri) {}
@@ -36,16 +37,62 @@ export class StepEditorProvider implements vscode.CustomReadonlyEditorProvider<S
         const controller = new OCPCADController(this.context, 0, this.statusManager, this.statusBar);
         this.controllers.add(controller);
         let closed = false;
-        panel.onDidDispose(() => {
+        let watcher: vscode.FileSystemWatcher | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let pending = false;
+        let loading = true;
+        let python: string;
+        const close = () => {
             closed = true;
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+            watcher?.dispose();
             this.controllers.delete(controller);
             void controller.dispose();
-        });
-        const cancellation = token.onCancellationRequested(() => {
-            closed = true;
-            this.controllers.delete(controller);
-            void controller.dispose();
-        });
+        };
+        panel.onDidDispose(close);
+        const cancellation = token.onCancellationRequested(close);
+        const refresh = async () => {
+            if (closed || loading || !pending) {
+                return;
+            }
+            loading = true;
+            pending = false;
+            try {
+                await controller.reloadStep(python, document.uri.fsPath);
+            } catch (error) {
+                if (!closed) {
+                    const detail = error instanceof Error ? error.message : String(error);
+                    output.error(`Cannot reload STEP file ${document.uri.fsPath}: ${detail}`);
+                    void panel.webview.postMessage({ type: "stepUnavailable" });
+                    void vscode.window.showErrorMessage(`OCP CAD Viewer could not reload ${document.uri.fsPath}: ${detail}`);
+                }
+            } finally {
+                loading = false;
+                if (pending && timer === undefined) {
+                    void refresh();
+                }
+            }
+        };
+        const changed = (uri: vscode.Uri) => {
+            const eventPath = path.normalize(uri.fsPath);
+            const documentPath = path.normalize(document.uri.fsPath);
+            const sameFile = process.platform === "win32"
+                ? eventPath.toLowerCase() === documentPath.toLowerCase()
+                : eventPath === documentPath;
+            if (closed || !sameFile) {
+                return;
+            }
+            pending = true;
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+            timer = setTimeout(() => {
+                timer = undefined;
+                void refresh();
+            }, 300);
+        };
         panel.webview.options = { enableScripts: true };
         // Return before awaiting startup: VS Code must display the webview so it can signal readiness.
         void (async () => {
@@ -56,12 +103,26 @@ export class StepEditorProvider implements vscode.CustomReadonlyEditorProvider<S
                 if (!vscode.workspace.isTrusted) {
                     throw new Error("Trust this workspace before starting its Python interpreter.");
                 }
-                const python = await getPythonPathForResource(document.uri);
+                watcher = vscode.workspace.createFileSystemWatcher(
+                    new vscode.RelativePattern(vscode.Uri.file(path.dirname(document.uri.fsPath)), "*")
+                );
+                watcher.onDidChange(changed);
+                watcher.onDidCreate(changed);
+                python = await getPythonPathForResource(document.uri);
                 if (closed) {
                     return;
                 }
                 await controller.startStep(panel, python, document.uri.fsPath);
+                loading = false;
+                if (pending && timer === undefined) {
+                    void refresh();
+                }
             } catch (error) {
+                if (timer !== undefined) {
+                    clearTimeout(timer);
+                    timer = undefined;
+                }
+                watcher?.dispose();
                 this.controllers.delete(controller);
                 await controller.dispose();
                 if (closed) {

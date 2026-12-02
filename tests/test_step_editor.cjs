@@ -6,7 +6,11 @@ let resolvePython;
 const selectedPython = new Promise(resolve => { resolvePython = resolve; });
 let opened;
 let startupError;
+let startStep;
 const controllers = [];
+const watchers = [];
+const errors = [];
+let reloadStep;
 class Controller {
     constructor() {
         this.updates = 0;
@@ -15,8 +19,13 @@ class Controller {
     async startStep(_panel, python, filename) {
         if (startupError) throw startupError;
         opened = { python, filename };
+        if (startStep) await startStep();
     }
     async pushSettings() { this.updates++; }
+    async reloadStep(python, filename) {
+        this.reloads = (this.reloads || 0) + 1;
+        if (reloadStep) await reloadStep(python, filename);
+    }
     async dispose() { this.disposed = true; }
 }
 
@@ -24,8 +33,22 @@ const originalLoad = Module._load;
 Module._load = function (request, parent, ...rest) {
     if (parent?.filename.endsWith("\\out\\stepEditor.js") || parent?.filename.endsWith("/out/stepEditor.js")) {
         if (request === "vscode") return {
-            workspace: { isTrusted: true },
-            window: { showErrorMessage: async () => undefined }
+            Uri: { file: fsPath => ({ fsPath }) },
+            RelativePattern: class { constructor(base, pattern) { this.base = base; this.pattern = pattern; } },
+            workspace: {
+                isTrusted: true,
+                createFileSystemWatcher(pattern) {
+                    const watcher = {
+                        pattern,
+                        onDidChange(callback) { this.change = callback; },
+                        onDidCreate(callback) { this.create = callback; },
+                        dispose() { this.disposed = true; }
+                    };
+                    watchers.push(watcher);
+                    return watcher;
+                }
+            },
+            window: { showErrorMessage: async message => { errors.push(message); } }
         };
         if (request === "./controller") return { OCPCADController: Controller };
         if (request === "./utils") return { getPythonPathForResource: () => selectedPython };
@@ -97,5 +120,102 @@ test("failed STEP startup removes the controller from settings updates", async (
         assert.match(panel.webview.html, /backend failed/);
     } finally {
         startupError = undefined;
+    }
+});
+
+test("file changes and replacements are debounced and reloads are serialized", async () => {
+    controllers.length = 0;
+    watchers.length = 0;
+    let finishReload;
+    const calls = [];
+    reloadStep = (python, filename) => {
+        calls.push({ python, filename });
+        if (calls.length === 1) return new Promise(resolve => { finishReload = resolve; });
+    };
+    const provider = new StepEditorProvider({}, {}, {});
+    let close;
+    const panel = { webview: { postMessage: async () => true }, onDidDispose(callback) { close = callback; } };
+    const token = { onCancellationRequested: () => ({ dispose() {} }) };
+    const uri = { scheme: "file", fsPath: "C:\\folder\\part.step", toString: () => "file:part" };
+    try {
+        provider.resolveCustomEditor({ uri }, panel, token);
+        await new Promise(resolve => setImmediate(resolve));
+        const watcher = watchers[0];
+        watcher.change({ fsPath: "C:\\folder\\other.step" });
+        watcher.change(uri);
+        watcher.create(uri);
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.deepEqual(calls, [{ python: "C:\\Python\\python.exe", filename: uri.fsPath }]);
+        watcher.change(uri);
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.equal(calls.length, 1);
+        finishReload();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(calls.length, 2);
+        watcher.change(uri);
+        close();
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.equal(calls.length, 2);
+        assert.equal(watcher.disposed, true);
+    } finally {
+        reloadStep = undefined;
+    }
+});
+
+test("a change during startup reloads after the initial model finishes loading", async () => {
+    controllers.length = 0;
+    watchers.length = 0;
+    let finishStartup;
+    startStep = () => new Promise(resolve => { finishStartup = resolve; });
+    const provider = new StepEditorProvider({}, {}, {});
+    let close;
+    const panel = { webview: { postMessage: async () => true }, onDidDispose(callback) { close = callback; } };
+    const token = { onCancellationRequested: () => ({ dispose() {} }) };
+    const uri = { scheme: "file", fsPath: "C:\\part.step", toString: () => "file:part" };
+    try {
+        provider.resolveCustomEditor({ uri }, panel, token);
+        await new Promise(resolve => setImmediate(resolve));
+        watchers[0].change(uri);
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.equal(controllers[0].reloads, undefined);
+        finishStartup();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(controllers[0].reloads, 1);
+    } finally {
+        close();
+        startStep = undefined;
+    }
+});
+
+test("reload failures are reported and a later change retries", async () => {
+    controllers.length = 0;
+    watchers.length = 0;
+    errors.length = 0;
+    let attempts = 0;
+    reloadStep = () => {
+        if (++attempts === 1) throw new Error("invalid STEP");
+    };
+    const messages = [];
+    const provider = new StepEditorProvider({}, {}, {});
+    let close;
+    const panel = {
+        webview: { postMessage: async message => { messages.push(message); return true; } },
+        onDidDispose(callback) { close = callback; }
+    };
+    const token = { onCancellationRequested: () => ({ dispose() {} }) };
+    const uri = { scheme: "file", fsPath: "C:\\part.step", toString: () => "file:part" };
+    try {
+        provider.resolveCustomEditor({ uri }, panel, token);
+        await new Promise(resolve => setImmediate(resolve));
+        watchers[0].change(uri);
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.match(errors[0], /invalid STEP/);
+        assert.deepEqual(messages, [{ type: "stepUnavailable" }]);
+        watchers[0].create(uri);
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.equal(attempts, 2);
+    } finally {
+        close();
+        reloadStep = undefined;
     }
 });

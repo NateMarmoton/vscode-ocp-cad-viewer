@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import {
     getActivePythonResource, getPythonOverride, getPythonPathForDisplay,
-    setWorkspacePythonOverride, validatePythonPath, getVariableForm
+    setWorkspacePythonOverride, validatePythonPath, getVariableForm, initializePythonOverrideContext
 } from "./utils";
 import { StatusManagerProvider } from "./statusManager";
 import * as output from "./output";
@@ -107,8 +107,8 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
             let mode: string;
             try {
                 python = await getPythonPathForDisplay();
-                if (override.source === "workspace") {
-                    mode = `Specified in .code-workspace${override.variable ? ` (${override.variable})` : ""}`;
+                if (override.source === "workspaceState") {
+                    mode = `Specified in workspace state${override.variable ? ` (${override.variable})` : ""}`;
                 } else if (override.source === "folder") {
                     mode = `Specified in .vscode\\settings.json${override.variable ? ` (${override.variable})` : ""}`;
                 } else {
@@ -142,6 +142,9 @@ export function registerStepPython(
     context: vscode.ExtensionContext, statusManager: StatusManagerProvider,
     onSelectionChanged: () => Promise<void>
 ): PythonInterpreterProvider {
+    // Initialize the workspace state context for Python override functions
+    initializePythonOverrideContext(context);
+    
     const provider = new PythonInterpreterProvider(context.extensionUri, statusManager);
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider("ocpCadStatus", provider),

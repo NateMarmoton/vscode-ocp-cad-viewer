@@ -13,8 +13,11 @@ const environments = new Map([
 let override = "";
 const vscode = {
     extensions: { getExtension: () => undefined },
+    Uri: { file: fsPath => ({ fsPath }) },
+    RelativePattern: class {},
     workspace: {
         isTrusted: true,
+        createFileSystemWatcher: () => ({ onDidChange() {}, onDidCreate() {}, dispose() {} }),
         getConfiguration: () => ({ get: (_name, fallback) => override || fallback }),
         getWorkspaceFolder: resource => ({ uri: resource })
     },

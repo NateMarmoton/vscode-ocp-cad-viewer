@@ -82,6 +82,13 @@ test("STEP model remains interactive while measurement tools wait", async () => 
 
     page.display._toggleClickButton("distance");
     assert.equal(buttons.distance.state, true);
+    send({ type: "stepLoading" });
+    assert.equal(buttons.distance.input.disabled, true);
+    assert.equal(buttons.distance.state, false);
+    assert.match(elements["step-loading"].textContent, /loading/i);
+    send({ type: "stepReady" });
+    assert.equal(buttons.distance.input.disabled, false);
+    page.display._toggleClickButton("distance");
     send({ type: "stepUnavailable" });
     assert.equal(buttons.distance.input.disabled, true);
     assert.equal(buttons.distance.state, false);
