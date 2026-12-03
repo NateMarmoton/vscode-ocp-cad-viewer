@@ -10,7 +10,6 @@ ipc
 ocp_vscode.egg-info
 build
 dist
-resources/backend/
 .DS_Store
 lego.py
 change.tar
