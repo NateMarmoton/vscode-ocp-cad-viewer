@@ -28,7 +28,7 @@ const term = { show() {}, sendText(command) { sent = command; } };
 const python = "C:\\Python with spaces\\python.exe";
 const extensionRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ocp extension test "));
 const backendFolder = path.join(extensionRoot, "resources", "backend");
-const wheel = path.join(backendFolder, "ocp_vscode-4.3.0-py3-none-any.whl");
+const wheel = path.join(backendFolder, `ocp_vscode-${require("../package.json").version}-py3-none-any.whl`);
 fs.mkdirSync(backendFolder, { recursive: true });
 fs.writeFileSync(wheel, "test wheel path");
 test.after(() => fs.rmSync(extensionRoot, { recursive: true, force: true }));
